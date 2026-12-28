@@ -80,7 +80,7 @@ sx127x:
     then:
       - script.execute:
           id: jb_rx
-          pkt: !lambda "return std::vector<int32_t>(x.begin(), x.end());"
+          pkt: !lambda "return std::vector<int>(x.begin(), x.end());"
           rssi: !lambda "return rssi;"
 
 script:
