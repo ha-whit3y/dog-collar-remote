@@ -12,7 +12,7 @@ from typing import Final
 #  Identity
 # -----------------------------------------------------------------------------
 DOMAIN: Final = "jugbow"            # folder name, service prefix, entity platform
-VERSION: Final = "2.1.1"            # keep in step with manifest.json
+VERSION: Final = "2.2.0"            # keep in step with manifest.json
 
 # The one kind of sub-entry this integration has: a collar under a transmitter.
 SUBENTRY_COLLAR: Final = "collar"
@@ -37,6 +37,9 @@ CONF_ESPHOME_ENTRY: Final = "esphome_entry_id"
 
 # Name of the firmware's learn-mode text sensor, as the ESPHome YAML names it.
 HEARD_SENSOR_NAME: Final = "Heard packet"
+# Firmware 3.0+: diagnostic text sensor naming the radio chip it was built
+# for (CC1101, SX127x, SX126x, SX1231). Shown as the transmitter's model.
+RADIO_SENSOR_NAME: Final = "Radio"
 
 # -----------------------------------------------------------------------------
 #  Collar (sub-entry) data keys

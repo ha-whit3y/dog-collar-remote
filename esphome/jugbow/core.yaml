@@ -1,0 +1,538 @@
+# =============================================================================
+#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.0, shared core
+#
+#  Everything that is the same whichever radio chip you use:
+#    - the Home Assistant API actions the integration calls (send / release /
+#      stop), with the hold / repeat logic and the protocol's safety limits
+#    - building a command packet, and decoding packets heard from a remote
+#    - the sensors, the RF frequency trim and the Radio self-test button
+#
+#  It is never used on its own: your device YAML (esphome/jugbow-transmitter.yaml)
+#  pulls it in together with ONE radio package from this folder:
+#    radio-cc1101.yaml   TI CC1101 (e.g. Ebyte E07-M1101D)
+#    radio-sx127x.yaml   Semtech SX1276/77/78 (e.g. Ai-Thinker Ra-01/Ra-02, RFM95/96/98)
+#    radio-sx126x.yaml   Semtech SX1262/1268 (e.g. Ebyte E22-400M, Heltec boards)
+#    radio-sx1231.yaml   Semtech SX1231 (e.g. HopeRF RFM69)
+#
+#  WHAT A RADIO PACKAGE MUST PROVIDE (the contract between the two files)
+#    substitutions:  radio_chip   name shown on the "Radio" sensor
+#    a radio component with id "radio", whose on_packet runs
+#        script jb_rx (pkt = the 10 bytes after the sync word, rssi = dBm)
+#    scripts:
+#      radio_send        transmit the 10 bytes in g_pkt with the collar's
+#                        framing (1056-bit 1010... preamble + 3A 97 B2 59);
+#                        set g_tx_error to "" on success or a short reason
+#      radio_retune      tune to ${rf_frequency_khz} + the RF frequency trim
+#                        and keep listening
+#      radio_self_test   log chip checks under the tag "selftest"
+#
+#  PROTOCOL (reverse engineered from a DT-612 remote, Nov 2026)
+#    433.62 MHz, 2-FSK (+/-47.6 kHz), 4800 baud (208.33 us/bit), NRZ, MSB first.
+#    ~1056 bits of 1010... wake-up preamble, then 14 bytes:
+#      0-3   3A 97 B2 59   sync word (fixed)
+#      4-7   remote ID     the collar obeys the ID of the remote it came with
+#      8     A4+channel    A5 = channel 1, A6 = channel 2
+#      9     counter       +1 per packet (the collar does not check it)
+#      10    mode          73 beep / 72 vibrate / 71 shock
+#      11    level         beep F1-F8 (1-8), vibrate 01-10 (1-16), shock 01-63 (1-99)
+#      12-13 CRC-16/AUG-CCITT (poly 1021, init 1D0F) over bytes 4-11
+#    The C++ between the "BEGIN JUGBOW ..." / "END JUGBOW ..." markers below is
+#    unit-tested on a PC against 104 real packets captured with a Flipper Zero
+#    (esphome/test/ in the repository).
+# =============================================================================
+
+substitutions:
+  # ---- Defaults; override any of them in your device YAML ----------------------
+  board: seeed_xiao_esp32s3
+
+  # Measured centre frequency of the DT-612 remote (Flipper: 433.58-433.66 MHz).
+  # The "RF frequency trim" entity (device page > Configuration) is added to
+  # this at runtime, to correct for the radio module's crystal error.
+  rf_frequency: 433.62MHz
+  rf_frequency_khz: "433620"
+
+  # "Hold" repeat intervals, milliseconds. While a button is held, the real
+  # remote re-sends with a new counter. Measured while holding: beep 0.60-1.46 s,
+  # vibrate 1.61-1.87 s, shock 3.16-3.93 s. We use the SHORTEST interval seen,
+  # so a held command is continuous (an early packet just restarts the action).
+  repeat_beep_ms: "600"
+  repeat_vibrate_ms: "1600"
+  repeat_shock_ms: "3150"
+
+  # Last-resort hold cap, seconds (the integration sets each collar's real one).
+  max_hold_s: "30"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  project:
+    name: "ha-whit3y.jugbow-ha"
+    version: "3.0.0"
+  on_boot:
+    # Late in boot, after the radio is configured: apply the saved frequency
+    # trim (the radio package's radio_retune also starts it listening).
+    priority: -100
+    then:
+      - script.execute: radio_retune
+
+esp32:
+  board: ${board}
+  framework:
+    # ESP-IDF: the framework ESPHome's radio components are tested with.
+    type: esp-idf
+
+logger:
+  level: DEBUG
+
+# -----------------------------------------------------------------------------
+#  Home Assistant API — the three actions the integration calls.
+#  HA names them esphome.<node>_send / _release / _stop (<node> = this
+#  device's name with "-" turned into "_", e.g. jugbow_transmitter).
+#  The encryption key is set in your device YAML (secrets can't live in a
+#  package fetched from GitHub).
+# -----------------------------------------------------------------------------
+api:
+  actions:
+    # send: a command button went DOWN.
+    #   remote_id    "1A2B3C4D"
+    #   channel      1..8 (the DT-612 uses 1 and 2)
+    #   mode         "beep" / "vibrate" / "shock" (first letter is enough)
+    #   level        clamped to the protocol's range (8 / 16 / 99); the
+    #                integration has already applied the collar's own limits
+    #   hold_seconds 0 = send once. >0 = keep re-sending at the remote's own
+    #                rate until "release" arrives or this many seconds pass
+    #                (capped at ${max_hold_s} s here, whatever is asked).
+    - action: send
+      variables:
+        remote_id: string
+        channel: int
+        mode: string
+        level: int
+        hold_seconds: float
+      then:
+        - script.execute:
+            id: tx_sequence
+            rid: !lambda "return remote_id;"
+            ch: !lambda "return channel;"
+            mode_name: !lambda "return mode;"
+            lvl: !lambda "return level;"
+            hold_s: !lambda "return hold_seconds;"
+
+    # release: the button went UP — stop repeating. Sends nothing.
+    - action: release
+      then:
+        - script.stop: tx_sequence
+        - logger.log: "Released"
+
+    # stop: interrupt this collar. Cancels any repeat, then sends Beep 1 —
+    # the collar drops whatever it is doing when a new packet arrives.
+    - action: stop
+      variables:
+        remote_id: string
+        channel: int
+      then:
+        - script.stop: tx_sequence
+        - script.execute:
+            id: tx_sequence
+            rid: !lambda "return remote_id;"
+            ch: !lambda "return channel;"
+            mode_name: "beep"
+            lvl: 1
+            hold_s: 0
+
+
+# -----------------------------------------------------------------------------
+#  State shared between scripts
+# -----------------------------------------------------------------------------
+globals:
+  - id: g_counter        # packet counter (byte 9), incremented like the remote
+    type: uint8_t
+    initial_value: "0"
+  - id: g_rid            # remote ID of the collar we're talking to
+    type: uint32_t
+    initial_value: "0"
+  - id: g_ch_byte        # 0xA5 = ch1, 0xA6 = ch2
+    type: uint8_t
+    initial_value: "0"
+  - id: g_mode_byte      # 0x73 beep / 0x72 vibrate / 0x71 shock
+    type: uint8_t
+    initial_value: "0"
+  - id: g_level_byte     # raw level byte (already clamped)
+    type: uint8_t
+    initial_value: "0"
+  - id: g_interval_ms    # repeat interval of the current held command
+    type: uint32_t
+    initial_value: "0"
+  - id: g_end_ms         # millis() at which a held command stops repeating
+    type: uint32_t
+    initial_value: "0"
+  - id: g_seq_ok         # did the last command pass validation?
+    type: bool
+    initial_value: "false"
+  - id: g_rx_packets     # diagnostics: packets the radio handed over (any CRC)
+    type: uint32_t
+    initial_value: "0"
+  - id: g_tx_cnt         # counter value of the packet being sent
+    type: uint8_t
+    initial_value: "0"
+  - id: g_tx_start       # millis() when tx_once handed the packet over
+    type: uint32_t
+    initial_value: "0"
+  - id: g_pkt            # the 10 command bytes tx_once built for radio_send
+    type: std::array<uint8_t, 10>
+  - id: g_tx_error       # radio_send's result: "" = sent, else a short reason
+    type: std::string
+
+# -----------------------------------------------------------------------------
+#  Scripts (the radio package adds radio_send / radio_retune / radio_self_test)
+# -----------------------------------------------------------------------------
+script:
+  # ---------------------------------------------------------------------------
+  #  tx_sequence: validate a command, send it, and keep re-sending while
+  #  "held". mode: restart => a newer command cancels a running one, just like
+  #  pressing a new button on the real remote.
+  # ---------------------------------------------------------------------------
+  - id: tx_sequence
+    mode: restart
+    parameters:
+      rid: string
+      ch: int
+      mode_name: string
+      lvl: int
+      hold_s: float
+    then:
+      - lambda: |-
+          id(g_seq_ok) = false;
+
+          // ---- 1. Remote ID: exactly 8 hex digits (spaces/colons/0x allowed)
+          // ===== BEGIN JUGBOW PARSE ID ======================================
+          auto jb_parse_id = [](const std::string &text, uint32_t &out) -> bool {
+            std::string t = text, hex;
+            size_t p = t.find_first_not_of(' ');
+            if (p != std::string::npos && t.size() >= p + 2 && t[p] == '0' && (t[p + 1] == 'x' || t[p + 1] == 'X'))
+              t = t.substr(p + 2);                       // drop a leading 0x
+            for (char c : t) {
+              if (isxdigit((unsigned char) c)) hex += c;
+              else if (c == ' ' || c == ':' || c == '-') continue;   // separators
+              else return false;                         // anything else = typo
+            }
+            if (hex.size() != 8) return false;
+            out = (uint32_t) strtoul(hex.c_str(), nullptr, 16);
+            return true;
+          };
+          // ===== END JUGBOW PARSE ID ========================================
+          uint32_t remote;
+          if (!jb_parse_id(rid, remote)) {
+            ESP_LOGW("jugbow", "Refused: remote ID '%s' is not 8 hex digits", rid.c_str());
+            id(last_sent).publish_state("Refused: remote ID must be 8 hex digits");
+            return;
+          }
+
+          // ---- 2. Channel (only 1 and 2 seen so far; allow up to 8)
+          if (ch < 1 || ch > 8) {
+            ESP_LOGW("jugbow", "Refused: channel %d out of range", (int) ch);
+            id(last_sent).publish_state("Refused: channel must be 1-8");
+            return;
+          }
+
+          // ---- 3. Mode (first letter is enough)
+          char m0 = mode_name.empty() ? ' ' : (char) tolower((unsigned char) mode_name[0]);
+          uint8_t m = m0 == 'b' ? 0x73 : m0 == 'v' ? 0x72 : m0 == 's' ? 0x71 : 0;
+          if (m == 0) {
+            id(last_sent).publish_state("Refused: unknown mode '" + mode_name + "'");
+            return;
+          }
+
+          // ---- 4. Level, clamped to the range the collar accepts. (Per-collar
+          //         limits such as Max shock level are applied by the
+          //         integration before it calls this; this is the safety net.)
+          int level = lvl < 1 ? 1 : (int) lvl;
+          uint8_t lb;
+          if (m == 0x73) {                       // beep 1-8, sent as F1..F8
+            if (level > 8) level = 8;
+            lb = 0xF0 | level;
+          } else if (m == 0x72) {                // vibrate 1-16
+            if (level > 16) level = 16;
+            lb = level;
+          } else {                               // shock 1-99
+            if (level > 99) level = 99;
+            lb = level;
+          }
+
+          // ---- 5. Hold time (the integration sends the collar's own limit)
+          float hold = hold_s < 0 ? 0 : hold_s;
+          if (hold > ${max_hold_s}) hold = ${max_hold_s};
+
+          // ---- Store everything for tx_once / the repeat loop / Stop
+          id(g_rid) = remote;
+          id(g_ch_byte) = 0xA4 + ch;
+          id(g_mode_byte) = m;
+          id(g_level_byte) = lb;
+          id(g_interval_ms) = m == 0x73 ? ${repeat_beep_ms} : m == 0x72 ? ${repeat_vibrate_ms} : ${repeat_shock_ms};
+          id(g_end_ms) = millis() + (uint32_t) (hold * 1000.0f);
+          id(g_seq_ok) = true;
+      - if:
+          condition:
+            lambda: "return id(g_seq_ok);"
+          then:
+            - script.execute: tx_once                 # first packet now
+            - while:                                  # then repeat while held
+                condition:
+                  lambda: "return (int32_t) (id(g_end_ms) - (millis() + id(g_interval_ms))) >= 0;"
+                then:
+                  - delay: !lambda "return id(g_interval_ms);"
+                  - script.execute: tx_once
+
+  # ---------------------------------------------------------------------------
+  #  tx_once: build ONE packet from the globals and hand it to the radio.
+  # ---------------------------------------------------------------------------
+  - id: tx_once
+    mode: queued
+    max_runs: 3
+    then:
+      - lambda: |-
+          // ===== BEGIN JUGBOW ENCODE ========================================
+          auto jb_crc16 = [](const uint8_t *data, int len) -> uint16_t {
+            uint16_t crc = 0x1D0F;
+            for (int i = 0; i < len; i++) {
+              crc ^= (uint16_t) data[i] << 8;
+              for (int b = 0; b < 8; b++)
+                crc = (crc & 0x8000) ? (uint16_t) ((crc << 1) ^ 0x1021) : (uint16_t) (crc << 1);
+            }
+            return crc;
+          };
+          // The 10 bytes that follow the 3A 97 B2 59 sync word on the air:
+          //   ID x4, channel, counter, mode, level, CRC x2
+          // (the preamble and sync word are added by the radio package).
+          auto jb_build = [&](uint32_t rid, uint8_t ch_byte, uint8_t cnt, uint8_t mode,
+                              uint8_t lvl, uint8_t *out) {
+            out[0] = (uint8_t) (rid >> 24);                       // remote ID, MSB first
+            out[1] = (uint8_t) (rid >> 16);
+            out[2] = (uint8_t) (rid >> 8);
+            out[3] = (uint8_t) rid;
+            out[4] = ch_byte;                                     // A5 / A6
+            out[5] = cnt;                                         // counter
+            out[6] = mode;                                        // 73 / 72 / 71
+            out[7] = lvl;                                         // level
+            uint16_t crc = jb_crc16(out, 8);                      // over the 8 bytes above
+            out[8] = crc >> 8;
+            out[9] = crc & 0xFF;
+          };
+          // ===== END JUGBOW ENCODE ==========================================
+          id(g_tx_cnt) = id(g_counter)++;          // wraps 255 -> 0 like the remote
+          jb_build(id(g_rid), id(g_ch_byte), id(g_tx_cnt), id(g_mode_byte), id(g_level_byte), id(g_pkt).data());
+          id(g_tx_error) = "radio did not run";    // radio_send overwrites this
+          id(g_tx_start) = millis();
+      - script.execute: radio_send               # radio package: transmit g_pkt
+      - script.wait: radio_send
+      - lambda: |-
+          // Report it.
+          uint32_t took = millis() - id(g_tx_start);
+          uint8_t m = id(g_mode_byte), lb = id(g_level_byte);
+          const char *mode = m == 0x73 ? "Beep" : m == 0x72 ? "Vibrate" : "Shock";
+          int level = m == 0x73 ? (lb & 0x0F) : lb;
+          char msg[64];
+          if (!id(g_tx_error).empty()) {
+            snprintf(msg, sizeof(msg), "TX FAILED (%s)", id(g_tx_error).c_str());
+            ESP_LOGW("jugbow", "%s", msg);
+          } else {
+            snprintf(msg, sizeof(msg), "%s %d -> %08X ch%d", mode, level, (unsigned) id(g_rid), id(g_ch_byte) - 0xA4);
+            ESP_LOGI("jugbow", "Sent %s (counter %u, %u ms, ${radio_chip})", msg, (unsigned) id(g_tx_cnt), (unsigned) took);
+          }
+          id(last_sent).publish_state(msg);
+
+  # ---------------------------------------------------------------------------
+  #  jb_rx: the radio heard a packet after the sync word (learn mode).
+  #  pkt = those bytes, rssi = signal strength in dBm.
+  # ---------------------------------------------------------------------------
+  - id: jb_rx
+    mode: queued
+    max_runs: 5
+    parameters:
+      pkt: int[]
+      rssi: float
+    then:
+      - lambda: |-
+          // Diagnostics: count everything the radio hands over, good or not,
+          // so you can tell "radio hears nothing" from "heard noise".
+          id(g_rx_packets)++;
+          id(rx_packets).publish_state(id(g_rx_packets));
+          id(rx_rssi).publish_state(rssi);
+
+          uint8_t raw[10];
+          size_t len = pkt.size() < 10 ? pkt.size() : 10;
+          for (size_t i = 0; i < len; i++) raw[i] = (uint8_t) pkt[i];
+
+          // ===== BEGIN JUGBOW DECODE ========================================
+          // CRC-16/AUG-CCITT: poly 0x1021, start 0x1D0F, MSB first, no final XOR
+          auto jb_crc16 = [](const uint8_t *data, int len) -> uint16_t {
+            uint16_t crc = 0x1D0F;
+            for (int i = 0; i < len; i++) {
+              crc ^= (uint16_t) data[i] << 8;            // next byte into the top
+              for (int b = 0; b < 8; b++)                // shift out 8 bits
+                crc = (crc & 0x8000) ? (uint16_t) ((crc << 1) ^ 0x1021) : (uint16_t) (crc << 1);
+            }
+            return crc;
+          };
+          // A packet is the 10 bytes after the sync word: ID(4) channel counter
+          // mode level CRC(2). Returns true (and copies them to out) only if
+          // the CRC matches AND the channel and mode bytes are values a real
+          // remote sends. Radio noise passes a 16-bit CRC about 1 time in
+          // 65,536; the extra checks stop it showing up in Home Assistant as a
+          // "new collar" (a bogus "FAD218CF channel 81" did, in Dec 2026).
+          auto jb_parse_packet = [&](const uint8_t *p, size_t n, uint8_t *out) -> bool {
+            if (n < 10) return false;
+            if (jb_crc16(p, 8) != (uint16_t) ((p[8] << 8) | p[9])) return false;
+            if (p[4] < 0xA5 || p[4] > 0xAC) return false;          // channel 1-8
+            if (p[6] < 0x71 || p[6] > 0x73) return false;          // shock/vibrate/beep
+            memcpy(out, p, 10);
+            return true;
+          };
+          // ===== END JUGBOW DECODE ==========================================
+
+          uint8_t b[10];
+          if (!jb_parse_packet(raw, len, b)) {
+            ESP_LOGD("jugbow", "RX: %u bytes, not a Jugbow packet (noise or a different remote), %.0f dBm",
+                     (unsigned) pkt.size(), rssi);
+            return;
+          }
+
+          // Pull the fields out of the decoded bytes.
+          uint32_t rid = ((uint32_t) b[0] << 24) | ((uint32_t) b[1] << 16) | ((uint32_t) b[2] << 8) | b[3];
+          int ch = b[4] - 0xA4;
+          const char *mode = b[6] == 0x73 ? "Beep" : b[6] == 0x72 ? "Vibrate" : "Shock";
+          int level = b[6] == 0x73 ? (b[7] & 0x0F) : b[7];   // beep levels carry 0xF0
+
+          char rid_hex[9];
+          snprintf(rid_hex, sizeof(rid_hex), "%08X", (unsigned) rid);
+          ESP_LOGI("jugbow", "Heard remote %s ch%d: %s %d (counter %u, %.0f dBm)",
+                   rid_hex, ch, mode, level, (unsigned) b[5], rssi);
+
+          // Publish for Home Assistant.
+          id(heard_remote).publish_state(rid_hex);
+          char cmd[40];
+          snprintf(cmd, sizeof(cmd), "%s %d (ch %d)", mode, level, ch);
+          id(heard_command).publish_state(cmd);
+          // Machine-readable copy for the integration's collar discovery:
+          //   REMOTEID|channel|mode|level|counter
+          // (the counter makes every press a new state, even an identical one)
+          char heard[48];
+          snprintf(heard, sizeof(heard), "%s|%d|%s|%d|%u", rid_hex, ch,
+                   b[6] == 0x73 ? "beep" : b[6] == 0x72 ? "vibrate" : "shock",
+                   level, (unsigned) b[5]);
+          id(heard_packet).publish_state(heard);
+
+# -----------------------------------------------------------------------------
+#  Text sensors
+# -----------------------------------------------------------------------------
+text_sensor:
+  # ---- Status ----
+  - platform: template
+    id: last_sent
+    name: Last sent
+    icon: mdi:send
+    update_interval: never
+
+  # ---- Learn mode ----
+  # Read by the integration: REMOTEID|channel|mode|level|counter.
+  # Its name must stay "Heard packet" — that's how the integration finds it.
+  - platform: template
+    id: heard_packet
+    name: Heard packet
+    icon: mdi:radio-tower
+    entity_category: diagnostic
+    update_interval: never
+  - platform: template
+    id: heard_remote
+    name: Last heard remote ID
+    icon: mdi:remote
+    update_interval: never
+  - platform: template
+    id: heard_command
+    name: Last heard command
+    icon: mdi:gesture-tap-button
+    update_interval: never
+
+  - platform: version
+    name: ESPHome version
+
+# -----------------------------------------------------------------------------
+#  Device settings
+# -----------------------------------------------------------------------------
+  # ---- Which radio chip this firmware was built for ----
+  # The integration shows it as the transmitter's model.
+  - platform: template
+    id: radio_chip_sensor
+    name: Radio
+    icon: mdi:radio-handheld
+    entity_category: diagnostic
+    update_interval: 3600s
+    lambda: 'return {"${radio_chip}"};'
+
+number:
+  # ---- Radio tuning ----
+  # Corrects the radio module's crystal error. Added to rf_frequency_khz.
+  # Takes effect immediately, no reflash. Sweep it while sending beeps and
+  # keep the value in the middle of the range where every collar answers.
+  - platform: template
+    id: rf_trim
+    name: RF frequency trim
+    icon: mdi:sine-wave
+    unit_of_measurement: kHz
+    entity_category: config
+    mode: box
+    min_value: -100
+    max_value: 100
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    on_value:
+      then:
+        - script.execute: radio_retune
+
+sensor:
+  - platform: wifi_signal
+    name: WiFi signal
+    update_interval: 60s
+
+  # ---- Receiver diagnostics (learn mode) ----
+  # Every packet the radio hands over after spotting the sync word,
+  # whether or not its CRC checks out. Goes up when you press a remote button.
+  - platform: template
+    id: rx_packets
+    name: RX packets received
+    icon: mdi:counter
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: never
+  # Signal strength of the last packet heard.
+  - platform: template
+    id: rx_rssi
+    name: RX signal
+    icon: mdi:signal
+    unit_of_measurement: dBm
+    device_class: signal_strength
+    entity_category: diagnostic
+    accuracy_decimals: 0
+    update_interval: never
+
+# -----------------------------------------------------------------------------
+#  Radio self-test: logs chip checks under the tag "selftest" (Diagnostic).
+#  What it checks depends on the chip; see the radio package. Sends nothing.
+# -----------------------------------------------------------------------------
+button:
+  - platform: template
+    name: Radio self-test
+    id: radio_self_test_button
+    icon: mdi:radio-tower
+    entity_category: diagnostic
+    on_press:
+      - logger.log:
+          tag: selftest
+          format: "=== ${radio_chip} self-test start ==="
+      - script.execute: radio_self_test
+      - script.wait: radio_self_test
+      - logger.log:
+          tag: selftest
+          format: "=== ${radio_chip} self-test end ==="

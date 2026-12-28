@@ -1,0 +1,324 @@
+# =============================================================================
+#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.0.0
+#  Radio package: Texas Instruments CC1101, 433 MHz (e.g. Ebyte E07-M1101D).
+#  Tested with the collars (Dec 2026): 5 of 5 beeps after the frequency trim.
+#
+#  WIRING (Seeed XIAO ESP32-S3; change the pins in substitutions below, or
+#  override them in your device YAML, for another board)
+#      CC1101 pin       XIAO pin   GPIO   Used for
+#      --------------   --------   ----   ---------------------------------
+#      1  GND           GND        -
+#      2  VCC           3V3        -      3.3 V ONLY (5 V destroys the CC1101)
+#      3  GDO0          D0         1      CC1101 -> ESP32 "packet ready" line
+#      4  CSN           D1         2      SPI chip select
+#      5  SCK           D8         7      SPI clock
+#      6  MOSI          D10        9      SPI data out
+#      7  MISO (GDO1)   D9         8      SPI data in
+#      8  GDO2          D3         4      not used (leave it wired or not)
+#    Decoupling: 10 uF (+ ideally 100 nF) across pins 1 and 2, at the module.
+#    The E07-M1101D header is 2x4: wire by the names printed on the module.
+# =============================================================================
+
+substitutions:
+  radio_chip: CC1101
+  radio_clk_pin: GPIO7          # D8
+  radio_miso_pin: GPIO8         # D9
+  radio_mosi_pin: GPIO9         # D10
+  radio_cs_pin: GPIO2           # D1
+  radio_gdo0_pin: GPIO1         # D0
+
+# -----------------------------------------------------------------------------
+#  CC1101 radio — PACKET MODE (new in 1.4.0)
+#
+#  Up to 1.3.0 the ESP32 clocked every bit out itself (async mode) and the
+#  CC1101 re-sampled it. Flipper captures showed those bits came out uneven
+#  (194-222 us instead of a steady 208 us), different on every packet, and
+#  the collars only answered the clean ones.
+#
+#  Now the CC1101 times every bit from its own crystal:
+#    TX: the ESP32 loads the whole packet into the radio's 64-byte FIFO and
+#        keeps it topped up while it transmits (radio_send below). The collar
+#        needs ~1056 bits of 1010... preamble; the chip's own preamble maxes
+#        out at 24 bytes, so the rest of it is sent as 0xAA data bytes:
+#          24 bytes chip preamble  (0xAA)
+#        +  2 bytes "sync word"    set to 0xAA 0xAA just for transmitting
+#        +106 bytes of 0xAA data
+#        = 132 bytes = 1056 bits, exactly like the real remote, followed by
+#          3A 97 B2 59 + the 10 command bytes.
+#    RX: the radio hunts for the last 2 sync bytes (B2 59) and hands over the
+#        10 bytes after them (remote ID ... CRC) — learn mode, in on_packet.
+#
+#  GDO0 (D0) is now an INPUT to the ESP32 (the radio's "packet ready" line).
+#  GDO2 (D3) is no longer used; you can leave its wire connected.
+# -----------------------------------------------------------------------------
+spi:
+  clk_pin: ${radio_clk_pin}
+  miso_pin: ${radio_miso_pin}
+  mosi_pin: ${radio_mosi_pin}
+
+cc1101:
+  id: radio
+  cs_pin: ${radio_cs_pin}
+  gdo0_pin: ${radio_gdo0_pin}              # <- CC1101 GDO0 (packet received / FIFO level)
+  frequency: ${rf_frequency}
+  modulation_type: 2-FSK
+  symbol_rate: 4800            # the collar's real bit rate (208.33 us per bit)
+  fsk_deviation: 47.6kHz       # same as the Flipper "FM476" preset that worked
+  filter_bandwidth: 203kHz     # receiver: covers the deviation plus the remote's
+                               # measured drift (433.58-433.66 MHz)
+  output_power: 10             # dBm (max 11)
+
+  # ---- Packet handling ----
+  packet_mode: true
+  packet_length: 10            # RX: the 10 bytes after the sync word
+                               # (ID x4, channel, counter, mode, level, CRC x2)
+  sync_mode: 16/16             # RX: match all 16 bits of...
+  sync1: 0xB2                  #   ...the last two bytes of the remote's
+  sync0: 0x59                  #   3A 97 B2 59 sync word
+  num_preamble: 7              # 24 bytes (TX code sets this too, see radio_send)
+  crc_enable: false            # the collar uses its own CRC (checked in code)
+  whitening: false             # the collar's data is not whitened
+
+  # ---- Learn mode: a packet arrived ----
+  # x = the 10 bytes after B2 59, rssi = signal strength (dBm). Decoded by
+  # the core's jb_rx script.
+  on_packet:
+    then:
+      - script.execute:
+          id: jb_rx
+          pkt: !lambda "return std::vector<int32_t>(x.begin(), x.end());"
+          rssi: !lambda "return rssi;"
+
+script:
+  # ---------------------------------------------------------------------------
+  #  radio_send: transmit the 10 bytes in g_pkt.
+  #  On the air: 24-byte chip preamble + 2 "sync" bytes 0xAA 0xAA + 106 x 0xAA
+  #  (= 1056 bits of 1010... in all) + 3A 97 B2 59 + the 10 bytes.
+  # ---------------------------------------------------------------------------
+  - id: radio_send
+    mode: queued
+    max_runs: 3
+    then:
+      - lambda: |-
+          // ===== BEGIN JUGBOW CC1101 FRAME ==================================
+          // The bytes the CC1101 sends AFTER its own 24-byte preamble and 2
+          // "sync" bytes (both 0xAA while transmitting, see the radio notes):
+          //   106 x 0xAA  rest of the 1056-bit 1010... wake-up preamble
+          //   3A 97 B2 59 sync word
+          //   the 10 command bytes from the core
+          const size_t JB_TX_LEN = 106 + 4 + 10;                 // 120 bytes
+          auto jb_frame = [](const uint8_t *pkt10, uint8_t *out) -> size_t {
+            size_t n = 0;
+            for (int i = 0; i < 106; i++) out[n++] = 0xAA;        // 10101010...
+            const uint8_t sync[4] = {0x3A, 0x97, 0xB2, 0x59};
+            for (uint8_t s : sync) out[n++] = s;
+            for (int i = 0; i < 10; i++) out[n++] = pkt10[i];
+            return n;
+          };
+          // ===== END JUGBOW CC1101 FRAME ====================================
+
+          // ---- Long-packet transmit ------------------------------------------
+          // ESPHome's cc1101.send_packet stops at 64 bytes (one FIFO's worth).
+          // We need 120, so jb_send_long tops the FIFO up while the radio
+          // transmits. It talks to the CC1101 directly over SPI (the radio
+          // component's own register helpers aren't reachable from YAML), and
+          // puts every register it touches back exactly as it found it, so the
+          // ESPHome component never notices.
+          //
+          // CC1101 register / command numbers (datasheet section 29):
+          const uint8_t R_SYNC1 = 0x04, R_SYNC0 = 0x05, R_PKTLEN = 0x06;
+          const uint8_t R_MDMCFG2 = 0x12, R_MDMCFG1 = 0x13, R_FSCAL1 = 0x25, R_FIFO = 0x3F;
+          const uint8_t S_MARCSTATE = 0x35, S_TXBYTES = 0x3A;      // status regs
+          const uint8_t C_SCAL = 0x33, C_SFSTXON = 0x31, C_STX = 0x35, C_SIDLE = 0x36;
+          const uint8_t C_SFRX = 0x3A, C_SFTX = 0x3B;               // strobes
+          const uint8_t READ = 0x80, BURST = 0x40;
+          const uint8_t ST_IDLE = 0x01, ST_FSTXON = 0x12, ST_TXUNDERFLOW = 0x16;
+          auto *r = id(radio);
+
+          auto strobe = [&](uint8_t cmd) { r->enable(); r->transfer_byte(cmd); r->disable(); };
+          auto reg_read = [&](uint8_t a) -> uint8_t { return r->read_register(a | READ | BURST); };
+          // Status registers can be misread while they change (CC1101 errata):
+          // read until two reads agree.
+          auto status = [&](uint8_t a) -> uint8_t {
+            uint8_t x1, x2;
+            do { x1 = r->read_register(a | READ | BURST); x2 = r->read_register(a | READ | BURST); } while (x1 != x2);
+            return x1;
+          };
+          auto wait_state = [&](uint8_t want, uint32_t ms) -> bool {
+            uint32_t t0 = millis();
+            while (millis() - t0 < ms) {
+              if ((status(S_MARCSTATE) & 0x1F) == want) return true;
+              delayMicroseconds(100);
+            }
+            return false;
+          };
+
+          // Returns "" on success, or a short reason on failure.
+          auto jb_send_long = [&](const uint8_t *data, uint8_t len) -> const char * {
+            const char *err = "";
+            strobe(C_SIDLE);
+            if (!wait_state(ST_IDLE, 100)) return "radio not idle";
+
+            // Remember the receive settings so they go back afterwards.
+            const uint8_t keep_sync1 = reg_read(R_SYNC1), keep_sync0 = reg_read(R_SYNC0);
+            const uint8_t keep_pktlen = reg_read(R_PKTLEN);
+            const uint8_t keep_mdmcfg2 = reg_read(R_MDMCFG2), keep_mdmcfg1 = reg_read(R_MDMCFG1);
+
+            // Transmit framing: 24-byte preamble, then 2 "sync" bytes that are
+            // ALSO 10101010, then our bytes (106 more preamble bytes + packet).
+            strobe(C_SFTX);                                           // empty TX FIFO
+            r->write_register(R_SYNC1, 0xAA);
+            r->write_register(R_SYNC0, 0xAA);
+            r->write_register(R_MDMCFG1, (keep_mdmcfg1 & ~0x70) | (7 << 4));   // 7 = 24 bytes
+            r->write_register(R_MDMCFG2, (keep_mdmcfg2 & ~0x07) | 0x02);       // 16-bit sync
+            r->write_register(R_PKTLEN, len);                          // fixed length
+
+            // First FIFO-full (SPI DMA wants an aligned RAM buffer).
+            alignas(4) uint8_t chunk[64];
+            size_t sent = len < 64 ? len : 64;
+            memcpy(chunk, data, sent);
+            r->write_registers(R_FIFO | BURST, chunk, sent);
+
+            // Calibrate the synthesizer, then go.
+            strobe(C_SCAL);
+            delay(1);                                                 // calibration takes ~0.7 ms
+            if (!wait_state(ST_IDLE, 10)) err = "calibration timeout";
+            else {
+              strobe(C_SFSTXON);
+              if (!wait_state(ST_FSTXON, 10)) err = "synthesizer did not start";
+              else if (reg_read(R_FSCAL1) == 0x3F) err = "PLL did not lock";   // 0x3F = no lock
+            }
+            if (err[0] == 0) {
+              strobe(C_STX);                                          // on air
+              const uint32_t t0 = millis();
+              // 4800 baud = one byte every 1.67 ms; a full FIFO lasts ~107 ms.
+              while (sent < len) {
+                if ((status(S_MARCSTATE) & 0x1F) == ST_TXUNDERFLOW) { err = "FIFO ran dry"; break; }
+                size_t room = 64 - (status(S_TXBYTES) & 0x7F);
+                size_t left = len - sent;
+                if (room >= 16 || room >= left) {                     // top up in chunks
+                  size_t n = room < left ? room : left;
+                  memcpy(chunk, data + sent, n);
+                  r->write_registers(R_FIFO | BURST, chunk, n);
+                  sent += n;
+                } else {
+                  delay(5);                                           // ~3 bytes go out
+                }
+                if (millis() - t0 > 1000) { err = "refill timeout"; break; }
+              }
+              // The radio drops to IDLE by itself after the last byte.
+              if (err[0] == 0 && !wait_state(ST_IDLE, 1000)) err = "TX did not finish";
+            }
+
+            // Put the receive settings back and listen again (learn mode).
+            strobe(C_SIDLE);
+            wait_state(ST_IDLE, 100);
+            strobe(C_SFTX);
+            strobe(C_SFRX);
+            r->write_register(R_SYNC1, keep_sync1);
+            r->write_register(R_SYNC0, keep_sync0);
+            r->write_register(R_PKTLEN, keep_pktlen);
+            r->write_register(R_MDMCFG2, keep_mdmcfg2);
+            r->write_register(R_MDMCFG1, keep_mdmcfg1);
+            r->begin_rx();                                            // ESPHome's own RX entry
+            return err;
+          };
+
+          uint8_t buf[JB_TX_LEN];
+          size_t n = jb_frame(id(g_pkt).data(), buf);
+          id(g_tx_error) = jb_send_long(buf, (uint8_t) n);       // "" = sent
+
+  # ---------------------------------------------------------------------------
+  #  radio_retune: base frequency + trim, then listen.
+  # ---------------------------------------------------------------------------
+  - id: radio_retune
+    then:
+      - lambda: |-
+          float khz = ${rf_frequency_khz} + id(rf_trim).state;   // kHz
+          id(radio).set_frequency(khz * 1000.0f);                // Hz
+          id(radio).begin_rx();                                  // learn mode
+          ESP_LOGI("jugbow", "CC1101 at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);
+
+  # ---------------------------------------------------------------------------
+  #  radio_self_test: checks the CC1101 one step at a time. Sends nothing.
+  #   1. Chip ID       PARTNUM/VERSION read 8 times. A genuine CC1101 reads
+  #                    00/14 or 00/04 every time. 00/00 every time = the chip
+  #                    is not answering (power or dead); values that change
+  #                    between reads = a bad SPI connection.
+  #   2. Write/read    Test patterns written to a spare register and read back.
+  #   3. Idle          SIDLE strobe; the state must become IDLE (0x01).
+  #   4. PLL           SCAL at the configured frequency; FSCAL1 = 0x3F = no lock.
+  #   5. Receive       SRX strobe; the state must become RX (0x0D).
+  #   6. Re-init       ESPHome's own CC1101 reset/configure (stays FAILED until
+  #                    the next reboot even if this now works).
+  # ---------------------------------------------------------------------------
+  - id: radio_self_test
+    then:
+      - lambda: |-
+          static const char *const TAG = "selftest";
+          auto *r = id(radio);
+          // CC1101 SPI header bits: 0x80 = read, 0x40 = burst. Status
+          // registers (0x30-0x3D) must be read with BOTH bits set.
+          const uint8_t READ = 0x80, BURST = 0x40;
+          auto strobe = [&](uint8_t cmd) { r->enable(); r->transfer_byte(cmd); r->disable(); };
+          auto status = [&](uint8_t a) -> uint8_t { return r->read_register(a | READ | BURST); };
+          auto cfg_read = [&](uint8_t a) -> uint8_t { return r->read_register(a | READ); };
+          auto cfg_write = [&](uint8_t a, uint8_t v) { r->write_register(a, v); };
+          auto marc = [&]() -> uint8_t { return status(0x35) & 0x1F; };   // MARCSTATE
+
+
+          // ---- 1. Chip ID, 8 reads each -------------------------------------
+          char ids[8 * 6 + 1] = {0};
+          bool stable = true;
+          uint8_t first_p = status(0x30), first_v = status(0x31);
+          for (int i = 0; i < 8; i++) {
+            uint8_t p = status(0x30), v = status(0x31);        // PARTNUM, VERSION
+            snprintf(ids + i * 6, 7, "%02X/%02X ", p, v);
+            if (p != first_p || v != first_v) stable = false;
+          }
+          ESP_LOGI(TAG, "1. PARTNUM/VERSION x8: %s", ids);
+          ESP_LOGI(TAG, "   %s; genuine CC1101 = 00/14 or 00/04",
+                   stable ? "stable" : "CHANGES BETWEEN READS (bad SPI wiring)");
+
+          // ---- 2. Write/read-back on SYNC1 (0x04), restored afterwards -------
+          uint8_t saved = cfg_read(0x04);
+          int bad = 0;
+          const uint8_t pats[] = {0x00, 0xFF, 0xA5, 0x5A, 0x01, 0x80};
+          for (uint8_t pat : pats) {
+            cfg_write(0x04, pat);
+            uint8_t back = cfg_read(0x04);
+            if (back != pat) {
+              bad++;
+              ESP_LOGW(TAG, "2. wrote %02X read %02X", pat, back);
+            }
+          }
+          cfg_write(0x04, saved);
+          ESP_LOGI(TAG, "2. Write/read-back: %s (%d of 6 wrong)", bad ? "FAILED" : "OK", bad);
+
+          // ---- 3. Idle -------------------------------------------------------
+          strobe(0x36);                                       // SIDLE
+          delay(2);
+          uint8_t s_idle = marc();
+          ESP_LOGI(TAG, "3. After SIDLE: state 0x%02X (%s)", s_idle, s_idle == 0x01 ? "IDLE, OK" : "expected 0x01");
+
+          // ---- 4. PLL calibration ---------------------------------------------
+          strobe(0x33);                                       // SCAL
+          delay(2);                                           // calibration ~0.7 ms
+          uint8_t s_cal = marc();
+          uint8_t fscal1 = cfg_read(0x25);
+          ESP_LOGI(TAG, "4. After SCAL: state 0x%02X, FSCAL1 0x%02X (%s)", s_cal, fscal1,
+                   fscal1 == 0x3F ? "PLL NOT LOCKED" : "PLL locked");
+
+          // ---- 5. Receive ----------------------------------------------------
+          strobe(0x34);                                       // SRX
+          uint8_t s_rx = 0;
+          for (int i = 0; i < 20 && s_rx != 0x0D; i++) { delay(1); s_rx = marc(); }
+          ESP_LOGI(TAG, "5. After SRX: state 0x%02X (%s)", s_rx,
+                   s_rx == 0x0D ? "RX, OK" : (s_rx == 0x11 ? "RX overflow" : "did not reach RX 0x0D"));
+          strobe(0x36);                                       // back to IDLE
+          delay(1);
+
+          // ---- 6. ESPHome's own reset + configure ---------------------------
+          ESP_LOGI(TAG, "6. Running ESPHome cc1101 reset (watch the [cc1101] lines below)");
+          r->reset();
+          ESP_LOGI(TAG, "   After reset: state 0x%02X", marc());

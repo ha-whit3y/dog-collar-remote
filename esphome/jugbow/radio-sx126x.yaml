@@ -1,0 +1,140 @@
+# =============================================================================
+#  esphome/jugbow/radio-sx126x.yaml — jugbow-ha firmware v3.0.0
+#  Radio package: Semtech SX1262 / SX1268 (also SX1261, LLCC68) in FSK mode
+#  (e.g. Ebyte E22-400M series, Heltec / Waveshare SX1262 boards — use a
+#  version tuned for 433 MHz).
+#  Status: written Dec 2026, NOT tested with the collars (no hardware here).
+#
+#  WIRING (Seeed XIAO ESP32-S3; change the pins in substitutions below, or
+#  override them in your device YAML)
+#      SX126x module pin    XIAO pin   GPIO   Used for
+#      ------------------   --------   ----   ---------------------------------
+#      GND                  GND        -
+#      VCC / 3.3V           3V3        -      3.3 V ONLY
+#      NSS                  D1         2      SPI chip select
+#      SCK                  D8         7      SPI clock
+#      MOSI                 D10        9      SPI data out
+#      MISO                 D9         8      SPI data in
+#      NRST                 D2         3      radio reset
+#      DIO1                 D0         1      packet sent / packet received
+#      BUSY                 D3         4      chip busy
+#    Decoupling: 10 uF (+ ideally 100 nF) across 3.3V and GND, at the module.
+#
+#  CHECK YOUR MODULE'S DATASHEET for two settings (substitutions below):
+#    radio_tcxo_voltage  Most SX126x modules (Ebyte E22, Heltec) clock the
+#                        chip from a TCXO powered by DIO3, usually at 1.8 V
+#                        ("1_8V"). A module with a plain crystal: "NONE".
+#    radio_rf_switch     true if DIO2 drives the module's TX/RX antenna switch
+#                        (Heltec, many others). Modules with separate TXEN /
+#                        RXEN pins (e.g. E22-400M30S) need those pins driven:
+#                        wire TXEN to DIO2 and RXEN to the inverse, or ask in
+#                        the repo's issues.
+#
+#  HOW IT FRAMES PACKETS
+#    TX: 132 bytes of preamble (ESPHome sets the SX126x's preamble length in
+#        bytes; 132 x 8 = the remote's 1056 bits) + sync word 3A 97 B2 59 +
+#        the 10 command bytes from the core.
+#    RX: the radio hunts for the 4-byte sync word and hands over the 10 bytes
+#        after it to the core's jb_rx (learn mode).
+# =============================================================================
+
+substitutions:
+  radio_chip: SX126x
+  radio_clk_pin: GPIO7          # D8
+  radio_miso_pin: GPIO8         # D9
+  radio_mosi_pin: GPIO9         # D10
+  radio_cs_pin: GPIO2           # D1  -> NSS
+  radio_rst_pin: GPIO3          # D2  -> NRST
+  radio_dio1_pin: GPIO1         # D0  <- DIO1
+  radio_busy_pin: GPIO4         # D3  <- BUSY
+  radio_hw_version: sx1262      # sx1261 / sx1262 / sx1268 / llcc68
+  radio_tcxo_voltage: 1_8V      # NONE / 1_6V ... 3_3V — see the note above
+  radio_rf_switch: "true"       # DIO2 drives the antenna switch — see above
+  radio_pa_power: "17"          # dBm (-3 to 22; 22 needs an SX1262/68)
+
+spi:
+  clk_pin: ${radio_clk_pin}
+  miso_pin: ${radio_miso_pin}
+  mosi_pin: ${radio_mosi_pin}
+
+sx126x:
+  id: radio
+  cs_pin: ${radio_cs_pin}
+  rst_pin: ${radio_rst_pin}
+  dio1_pin: ${radio_dio1_pin}
+  busy_pin: ${radio_busy_pin}
+  hw_version: ${radio_hw_version}
+  tcxo_voltage: ${radio_tcxo_voltage}
+  rf_switch: ${radio_rf_switch}
+  frequency: ${rf_frequency}
+  modulation: FSK
+  bitrate: 4800                # the collar's real bit rate (208.33 us per bit)
+  deviation: 47.6kHz           # same as the Flipper "FM476" preset that worked
+  shaping: NONE                # plain 2-FSK, like the remote (no Gaussian filter)
+  bandwidth: 234_3kHz          # receiver: the nearest SX126x FSK filter above
+                               # the deviation plus the remote's drift
+  pa_power: ${radio_pa_power}
+
+  # ---- Packet handling ----
+  payload_length: 10           # fixed: ID x4, channel, counter, mode, level, CRC x2
+  preamble_size: 132           # bytes: 132 x 8 = the remote's 1056-bit preamble
+  preamble_detect: 2           # RX: need 2 bytes of preamble before looking for sync
+  sync_value: [0x3A, 0x97, 0xB2, 0x59]   # the remote's full 4-byte sync word
+  crc_enable: false            # the collar uses its own CRC (checked in the core)
+  whitening_enable: false      # the collar's data is not whitened
+
+  # ---- Learn mode: a packet arrived ----
+  on_packet:
+    then:
+      - script.execute:
+          id: jb_rx
+          pkt: !lambda "return std::vector<int32_t>(x.begin(), x.end());"
+          rssi: !lambda "return rssi;"
+
+script:
+  # ---------------------------------------------------------------------------
+  #  radio_send: transmit the 10 bytes in g_pkt (about 245 ms on the air).
+  #  transmit_packet() waits for "TX done" on DIO1 and returns to RX itself.
+  # ---------------------------------------------------------------------------
+  - id: radio_send
+    mode: queued
+    max_runs: 3
+    then:
+      - lambda: |-
+          auto result = id(radio).transmit_packet(id(g_pkt).data(), id(g_pkt).size());
+          if (result == sx126x::SX126xError::SX126X_ERROR_NONE) {
+            id(g_tx_error) = "";
+          } else {
+            // The component has already logged the reason.
+            id(g_tx_error) = "SX126x error " + to_string((int) result);
+          }
+
+  # ---------------------------------------------------------------------------
+  #  radio_retune: base frequency + trim. retune() keeps the radio listening.
+  # ---------------------------------------------------------------------------
+  - id: radio_retune
+    then:
+      - lambda: |-
+          float khz = ${rf_frequency_khz} + id(rf_trim).state;   // kHz
+          id(radio).retune((uint32_t) (khz * 1000.0f));          // Hz
+          ESP_LOGI("jugbow", "SX126x at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);
+
+  # ---------------------------------------------------------------------------
+  #  radio_self_test: ESPHome talks to the SX126x through its own command
+  #  layer (no raw register access from YAML), so this reports what the
+  #  component knows: whether setup failed, the noise floor right now, and
+  #  its full configuration dump (look for errors in the [sx126x] lines).
+  # ---------------------------------------------------------------------------
+  - id: radio_self_test
+    then:
+      - lambda: |-
+          static const char *const TAG = "selftest";
+          auto *r = id(radio);
+          ESP_LOGI(TAG, "1. Component: %s", r->is_failed() ? "FAILED at setup (check wiring, BUSY, TCXO voltage)"
+                                            : "running");
+          float rssi = r->get_rssi_instant();
+          if (std::isnan(rssi)) ESP_LOGI(TAG, "2. RSSI now: not available (radio busy, sending or asleep)");
+          else ESP_LOGI(TAG, "2. RSSI now %.1f dBm (noise floor if nothing is transmitting)", rssi);
+          ESP_LOGI(TAG, "3. Tuned to %.3f MHz (trim %+.0f kHz); configuration follows:",
+                   (${rf_frequency_khz} + id(rf_trim).state) / 1000.0f, id(rf_trim).state);
+          r->dump_config();

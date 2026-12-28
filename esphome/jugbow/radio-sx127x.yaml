@@ -1,0 +1,175 @@
+# =============================================================================
+#  esphome/jugbow/radio-sx127x.yaml — jugbow-ha firmware v3.0.0
+#  Radio package: Semtech SX1276 / SX1277 / SX1278 in FSK mode
+#  (e.g. Ai-Thinker Ra-01 / Ra-02, HopeRF RFM95 / RFM96 / RFM98 — use a
+#  433 MHz version: Ra-02 and RFM96/98 are; Ra-01 is too).
+#  Status: written Dec 2026, not yet tested with the collars.
+#
+#  WIRING (Seeed XIAO ESP32-S3 + Ra-02 on its blue breakout board; change the
+#  pins in substitutions below, or override them in your device YAML)
+#      Ra-02 breakout pin   XIAO pin   GPIO   Used for
+#      ------------------   --------   ----   ---------------------------------
+#      GND (bottom row)     GND        -
+#      3.3V                 3V3        -      3.3 V ONLY (5 V destroys the SX1278)
+#      NSS                  D1         2      SPI chip select
+#      SCK                  D8         7      SPI clock
+#      MOSI                 D10        9      SPI data out
+#      MISO                 D9         8      SPI data in
+#      RST                  D2         3      radio reset (REQUIRED)
+#      DIO0                 D0         1      packet sent / packet received
+#      DIO2                 D3         4      not used (leave it wired or not)
+#    Decoupling: 10 uF (+ ideally 100 nF) across 3.3V and GND, at the module.
+#    ANTENNA: the Ra-02 only has a u.FL socket. Fit a 433 MHz u.FL antenna or
+#    a u.FL-to-SMA pigtail BEFORE powering up; transmitting into no antenna
+#    can damage the radio.
+#
+#  HOW IT FRAMES PACKETS
+#    The SX127x frames every packet itself, exactly like the real remote:
+#      TX:  132 bytes of 10101010 preamble (= the remote's 1056 bits)
+#           + sync word 3A 97 B2 59 + the 10 command bytes from the core.
+#      RX:  the radio hunts for the same 4-byte sync word and hands over the
+#           10 bytes after it to the core's jb_rx (learn mode).
+#    ESPHome's transmit_packet() switches to TX, waits for DIO0 ("packet
+#    sent") and returns the radio to RX by itself.
+# =============================================================================
+
+substitutions:
+  radio_chip: SX127x
+  radio_clk_pin: GPIO7          # D8
+  radio_miso_pin: GPIO8         # D9
+  radio_mosi_pin: GPIO9         # D10
+  radio_cs_pin: GPIO2           # D1  -> NSS
+  radio_rst_pin: GPIO3          # D2  -> RST
+  radio_dio0_pin: GPIO1         # D0  <- DIO0
+  radio_pa_power: "17"          # dBm, 2-17 on the PA_BOOST pin (Ra-02 / RFM9x use it)
+
+spi:
+  clk_pin: ${radio_clk_pin}
+  miso_pin: ${radio_miso_pin}
+  mosi_pin: ${radio_mosi_pin}
+
+sx127x:
+  id: radio
+  cs_pin: ${radio_cs_pin}
+  rst_pin: ${radio_rst_pin}
+  dio0_pin: ${radio_dio0_pin}
+  frequency: ${rf_frequency}
+  modulation: FSK
+  bitrate: 4800                # the collar's real bit rate (208.33 us per bit)
+  deviation: 47.6kHz           # same as the Flipper "FM476" preset that worked
+  shaping: NONE                # plain 2-FSK, like the remote (no Gaussian filter)
+  bandwidth: 200_0kHz          # receiver: covers the deviation plus the remote's
+                               # measured drift (433.58-433.66 MHz)
+  bitsync: true                # receiver recovers the bit clock
+  rx_floor: -100               # dBm: ignore anything weaker than this
+  pa_pin: BOOST                # Ra-02 / RFM9x wire the antenna to PA_BOOST
+  pa_power: ${radio_pa_power}
+
+  # ---- Packet handling ----
+  packet_mode: true
+  payload_length: 10           # fixed: ID x4, channel, counter, mode, level, CRC x2
+  preamble_size: 132           # TX: 132 x 0xAA = the remote's 1056-bit wake-up preamble
+  preamble_polarity: 0xAA      #     10101010...
+  preamble_detect: 2           # RX: need 2 bytes of 1010... before looking for sync
+  sync_value: [0x3A, 0x97, 0xB2, 0x59]   # the remote's full 4-byte sync word
+  crc_enable: false            # the collar uses its own CRC (checked in the core)
+
+  # ---- Learn mode: a packet arrived ----
+  # x = the 10 bytes after the sync word, rssi = signal strength (dBm).
+  on_packet:
+    then:
+      - script.execute:
+          id: jb_rx
+          pkt: !lambda "return std::vector<int32_t>(x.begin(), x.end());"
+          rssi: !lambda "return rssi;"
+
+script:
+  # ---------------------------------------------------------------------------
+  #  radio_send: transmit the 10 bytes in g_pkt. On the air: 132 preamble + 4
+  #  sync + 10 data bytes = 146 bytes at 4800 baud, about 245 ms.
+  # ---------------------------------------------------------------------------
+  - id: radio_send
+    mode: queued
+    max_runs: 3
+    then:
+      - lambda: |-
+          auto result = id(radio).transmit_packet(id(g_pkt).data(), id(g_pkt).size());
+          if (result == sx127x::SX127xError::SX127X_ERROR_NONE) {
+            id(g_tx_error) = "";
+          } else {
+            // The component has already logged the reason (busy / timeout / not ready).
+            id(g_tx_error) = "SX127x error " + to_string((int) result);
+          }
+
+  # ---------------------------------------------------------------------------
+  #  radio_retune: base frequency + trim. retune() keeps the radio listening.
+  # ---------------------------------------------------------------------------
+  - id: radio_retune
+    then:
+      - lambda: |-
+          float khz = ${rf_frequency_khz} + id(rf_trim).state;   // kHz
+          id(radio).retune((uint32_t) (khz * 1000.0f));          // Hz
+          ESP_LOGI("jugbow", "SX127x at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);
+
+  # ---------------------------------------------------------------------------
+  #  radio_self_test: checks the SX127x one step at a time. Sends nothing.
+  #   1. Chip ID       RegVersion (0x42) read 8 times: 0x12 every time = OK.
+  #                    0x00 or 0xFF every time = not answering (3.3V, NSS,
+  #                    MISO); values that change = a bad SPI connection.
+  #   2. Write/read    Test patterns written to RegNodeAdrs (0x33), read back,
+  #                    then restored.
+  #   3. Mode          RegOpMode (0x01): FSK/OOK and the mode (5 = receive).
+  #   4. Frequency     The MHz the radio is really tuned to (433.62 + trim).
+  #   5. Signal        RSSI now: the noise floor, typically -100 to -120 dBm.
+  # ---------------------------------------------------------------------------
+  - id: radio_self_test
+    then:
+      - lambda: |-
+          static const char *const TAG = "selftest";
+          auto *r = id(radio);
+          // SX127x SPI: address bit 7 = 0 to read, 1 to write.
+          auto rd = [&](uint8_t a) -> uint8_t { return r->read_register(a & 0x7F); };
+          auto wr = [&](uint8_t a, uint8_t v) { r->write_register(a | 0x80, v); };
+
+          // ---- 1. Chip ID ----------------------------------------------------
+          char ids[8 * 3 + 1] = {0};
+          uint8_t first = rd(0x42);
+          bool stable = true;
+          for (int i = 0; i < 8; i++) {
+            uint8_t v = rd(0x42);
+            snprintf(ids + i * 3, 4, "%02X ", v);
+            if (v != first) stable = false;
+          }
+          ESP_LOGI(TAG, "1. RegVersion x8: %s", ids);
+          ESP_LOGI(TAG, "   %s", !stable ? "CHANGES BETWEEN READS (bad SPI wiring)"
+                                : first == 0x12 ? "0x12 = SX1276/77/78, OK"
+                                : (first == 0x00 || first == 0xFF) ? "NOT ANSWERING (check 3.3V, NSS, MISO)"
+                                : "unexpected value (expected 0x12)");
+
+          // ---- 2. Write/read-back on RegNodeAdrs (0x33), restored afterwards -
+          uint8_t saved = rd(0x33);
+          int bad = 0;
+          const uint8_t pats[] = {0x00, 0xFF, 0xA5, 0x5A, 0x01, 0x80};
+          for (uint8_t pat : pats) {
+            wr(0x33, pat);
+            uint8_t back = rd(0x33);
+            if (back != pat) {
+              bad++;
+              ESP_LOGW(TAG, "2. wrote %02X read %02X", pat, back);
+            }
+          }
+          wr(0x33, saved);
+          ESP_LOGI(TAG, "2. Write/read-back: %s (%d of 6 wrong)", bad ? "FAILED" : "OK", bad);
+
+          // ---- 3. Mode -------------------------------------------------------
+          uint8_t op = rd(0x01);
+          static const char *const modes[] = {"sleep", "standby", "FS-TX", "TX", "FS-RX", "RX", "?", "?"};
+          ESP_LOGI(TAG, "3. RegOpMode 0x%02X: %s, mode %s%s", op, (op & 0x80) ? "LoRa (wrong!)" : "FSK/OOK",
+                   modes[op & 0x07], (op & 0x07) == 5 ? " (listening, OK)" : "");
+
+          // ---- 4. Frequency: Frf = reg * 32 MHz / 2^19 (32 MHz crystal) -------
+          uint32_t frf = ((uint32_t) rd(0x06) << 16) | ((uint32_t) rd(0x07) << 8) | rd(0x08);
+          ESP_LOGI(TAG, "4. Tuned to %.4f MHz (trim %+.0f kHz)", (double) frf * 32.0 / 524288.0, id(rf_trim).state);
+
+          // ---- 5. Signal right now -------------------------------------------
+          ESP_LOGI(TAG, "5. RSSI now %.1f dBm (noise floor if nothing is transmitting)", -(float) rd(0x11) / 2.0f);

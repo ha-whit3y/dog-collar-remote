@@ -51,6 +51,15 @@ def esphome_entry(hass: HomeAssistant):
         original_name="Heard packet",
         suggested_object_id="jugbow_transmitter_heard_packet",
     )
+    # Firmware 3.0+: the radio chip it was built for.
+    er.async_get(hass).async_get_or_create(
+        "sensor",
+        "esphome",
+        "AA:BB:CC:DD:EE:FF-text_sensor-radio",
+        config_entry=entry,
+        original_name="Radio",
+        suggested_object_id="jugbow_transmitter_radio",
+    )
     yield entry
     # Mark it unloaded again so teardown doesn't try to unload the (not
     # installed) real ESPHome integration.

@@ -27,7 +27,7 @@ from typing import Any
 from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, ConfigEntry
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
@@ -49,6 +49,7 @@ from .const import (
     FW_SEND,
     FW_STOP,
     HEARD_SENSOR_NAME,
+    RADIO_SENSOR_NAME,
     LEVEL_MAX,
     MODE_BEEP,
     MODE_SHOCK,
@@ -121,6 +122,7 @@ class Hub:
         self.node: str = entry.data[CONF_NODE]
         self.esphome_entry_id: str | None = entry.data.get(CONF_ESPHOME_ENTRY)
         self.heard_entity: str | None = None     # found in async_start()
+        self._unsub_radio = None                 # "Radio" sensor -> device model
         # subentry_id -> Collar
         self.collars: dict[str, Collar] = {
             sid: collar_from_subentry(sid, sub.title, dict(sub.data))
@@ -145,6 +147,7 @@ class Hub:
         among the ESPHome device's entities), so it is found even if the
         firmware was updated after this transmitter was added.
         """
+        self._start_radio_model()
         self.heard_entity = self._find_heard_entity()
         if self.heard_entity is None:
             _LOGGER.info(
@@ -172,11 +175,54 @@ class Hub:
         return None
 
     @callback
+    def _find_esphome_entity(self, name: str, unique_suffix: str) -> str | None:
+        """Entity ID of one of the firmware's sensors, by name or unique ID."""
+        if not self.esphome_entry_id:
+            return None
+        for ent in er.async_entries_for_config_entry(
+            er.async_get(self.hass), self.esphome_entry_id
+        ):
+            if (ent.original_name or "") == name or ent.unique_id.endswith(unique_suffix):
+                return ent.entity_id
+        return None
+
+    @callback
+    def _start_radio_model(self) -> None:
+        """Show the firmware's radio chip as the transmitter's model.
+
+        Firmware 3.0+ has a "Radio" text sensor (CC1101, SX127x, ...). Its
+        state is often not there yet when HA starts (ESPHome still
+        connecting), so follow it and update the device when it arrives.
+        """
+        radio_entity = self._find_esphome_entity(RADIO_SENSOR_NAME, "-radio")
+        if radio_entity is None:
+            return                                  # older firmware: keep the plain model
+
+        @callback
+        def _apply(_event=None) -> None:
+            state = self.hass.states.get(radio_entity)
+            chip = state.state if state else ""
+            if not chip or chip in ("unknown", "unavailable"):
+                return
+            device = dr.async_get(self.hass).async_get_device(
+                identifiers={(DOMAIN, self.entry.entry_id)}
+            )
+            model = f"ESP32 + {chip} transmitter"
+            if device and device.model != model:
+                dr.async_get(self.hass).async_update_device(device.id, model=model)
+
+        _apply()
+        self._unsub_radio = async_track_state_change_event(self.hass, [radio_entity], _apply)
+
+    @callback
     def async_stop_listening(self) -> None:
         """Undo async_start (called when the entry unloads)."""
         if self._unsub_heard:
             self._unsub_heard()
             self._unsub_heard = None
+        if self._unsub_radio:
+            self._unsub_radio()
+            self._unsub_radio = None
 
     # ------------------------------------------------------------------------
     #  Talking to the firmware
@@ -334,6 +380,12 @@ class Hub:
         except ValueError:
             return
         if len(remote_id) != 8 or any(c not in "0123456789ABCDEF" for c in remote_id):
+            return
+        # Real remotes use channels 1-8. Older firmware (before 3.0) passed on
+        # radio noise that happened to have a valid CRC, e.g. "channel 81";
+        # never offer that as a collar.
+        if not 1 <= channel <= 8:
+            _LOGGER.debug("Ignoring heard packet with impossible channel %s", channel)
             return
 
         # A "Auto-add from remote" dialog is listening: give it this press (known

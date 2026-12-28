@@ -222,3 +222,24 @@ async def test_learn_times_out(hass: HomeAssistant, esphome_entry, fw_calls, mon
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "nothing_heard"
     result = await hass.config_entries.subentries.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.SHOW_PROGRESS
+
+
+async def test_noise_channel_not_offered(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """A heard 'packet' with an impossible channel (radio noise) is ignored."""
+    entry = await _setup_transmitter(hass, esphome_entry, {})
+    hass.states.async_set("sensor.jugbow_transmitter_heard_packet", "FAD218CF|81|beep|1|3")
+    await hass.async_block_till_done()
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_transmitter_model_shows_radio_chip(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """The firmware's "Radio" sensor becomes the transmitter device's model."""
+    from homeassistant.helpers import device_registry as dr
+
+    entry = await _setup_transmitter(hass, esphome_entry, {})
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    assert device.model == "ESP32 transmitter"                 # firmware not connected yet
+    hass.states.async_set("sensor.jugbow_transmitter_radio", "SX127x")
+    await hass.async_block_till_done()
+    device = dr.async_get(hass).async_get_device(identifiers={(DOMAIN, entry.entry_id)})
+    assert device.model == "ESP32 + SX127x transmitter"
