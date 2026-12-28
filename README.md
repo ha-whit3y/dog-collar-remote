@@ -5,7 +5,7 @@
 Control **Jugbow DT-612** dog-training collars (beep, vibrate, shock) from
 Home Assistant, through a small DIY 433 MHz transmitter: a Seeed XIAO
 ESP32-S3 plus a 433 MHz radio module, running ESPHome. Four radio chips are
-supported: CC1101, SX1276/77/78 (e.g. Ra-02), SX1262/1268 and SX1231 (RFM69).
+supported: the CC1101 and the SX1276/77/78 (e.g. Ai-Thinker Ra-02).
 
 This repository has three parts:
 
@@ -54,32 +54,30 @@ for **433 MHz**: most of these chips are also sold in 868/915 MHz versions.
 |---|---|---|---|
 | `radio-cc1101` | TI CC1101 | Ebyte E07-M1101D | Tested with the collars |
 | `radio-sx127x` | Semtech SX1276 / 77 / 78 | Ai-Thinker Ra-01, Ra-02; HopeRF RFM96 / RFM98 | Not tested yet |
-| `radio-sx126x` | Semtech SX1262 / 1268 | Ebyte E22-400M series, Heltec SX1262 boards | Not tested yet |
-| `radio-sx1231` | Semtech SX1231 | HopeRF RFM69W / CW / HW / HCW | Not tested yet |
 
-The SX chips send the collar's long wake-up preamble and its full 4-byte
-sync word themselves, and transmit at up to +17 dBm (the CC1101 manages about
+The SX127x sends the collar's long wake-up preamble and its full 4-byte
+sync word itself, and transmits at up to +17 dBm (the CC1101 manages about
 +10). The CC1101 is the one proven with real collars so far.
 
 ### Wiring
 
-Every radio uses the same SPI pins on a Seeed XIAO ESP32-S3; only the control
+Both radios use the same SPI pins on a Seeed XIAO ESP32-S3; only the control
 lines differ. Wire by the **names printed on your module**: pin order differs
 between boards.
 
-| XIAO pin | GPIO | CC1101 | SX127x (Ra-02) | SX126x | SX1231 (RFM69) |
-|---|---|---|---|---|---|
-| GND | — | GND | GND | GND | GND |
-| 3V3 | — | VCC | 3.3V | VCC | 3.3V |
-| D8 | GPIO7 | SCK | SCK | SCK | SCK |
-| D9 | GPIO8 | MISO (GDO1) | MISO | MISO | MISO |
-| D10 | GPIO9 | MOSI | MOSI | MOSI | MOSI |
-| D1 | GPIO2 | CSN | NSS | NSS | NSS |
-| D0 | GPIO1 | GDO0 | DIO0 | DIO1 | DIO0 |
-| D2 | GPIO3 | — | RST | NRST | RESET |
-| D3 | GPIO4 | GDO2 (unused) | DIO2 (unused) | **BUSY** | — |
+| XIAO pin | GPIO | CC1101 | SX127x (Ra-02) |
+|---|---|---|---|
+| GND | — | GND | GND |
+| 3V3 | — | VCC | 3.3V |
+| D8 | GPIO7 | SCK | SCK |
+| D9 | GPIO8 | MISO (GDO1) | MISO |
+| D10 | GPIO9 | MOSI | MOSI |
+| D1 | GPIO2 | CSN | NSS |
+| D0 | GPIO1 | GDO0 | DIO0 |
+| D2 | GPIO3 | — | RST (required) |
+| D3 | GPIO4 | GDO2 (unused) | DIO2 (unused) |
 
-**3.3 V only** on every module: 5 V destroys them. On the XIAO the 5V pin sits
+**3.3 V only** on both modules: 5 V destroys them. On the XIAO the 5V pin sits
 right next to GND and 3V3, so double-check that wire.
 
 **CC1101 (Ebyte E07-M1101D)**: the header is two rows of four.
@@ -95,14 +93,6 @@ Module notes:
 
 * **Ra-02 / RFM9x**: the antenna socket is a tiny u.FL. Use a 433 MHz u.FL
   antenna or a u.FL-to-SMA pigtail.
-* **SX126x**: check your module's datasheet for two settings, both
-  substitutions in your device YAML. `radio_tcxo_voltage` is usually `1_8V`
-  (most modules clock the chip from a TCXO powered by DIO3), or `NONE` with a
-  plain crystal. `radio_rf_switch` is `true` if DIO2 drives the antenna
-  switch; modules with separate TXEN / RXEN pins need those driven too.
-* **RFM69**: the high-power HW / HCW versions transmit on PA_BOOST
-  (`radio_pa_pin: BOOST`, the default); the W / CW versions on PA0
-  (`radio_pa_pin: RFO`, at most 13 dBm).
 * Another ESP32 board? Set `board` and the `radio_*_pin` substitutions in
   your device YAML; each radio file lists its pin names at the top.
 
@@ -134,7 +124,7 @@ Module notes:
    for a Seeed XIAO ESP32-S3, then replace its YAML with
    [`esphome/jugbow-transmitter.yaml`](esphome/jugbow-transmitter.yaml).
 2. **Pick your radio** on the marked line in its `packages:` block:
-   `radio-cc1101`, `radio-sx127x`, `radio-sx126x` or `radio-sx1231`.
+   `radio-cc1101` or `radio-sx127x`.
    That file pulls the firmware from this repository (the shared
    `esphome/jugbow/core.yaml` plus your radio's package), so a fix here
    reaches your board the next time you install. Set `ref:` to a release tag

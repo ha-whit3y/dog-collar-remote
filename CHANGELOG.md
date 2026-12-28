@@ -3,10 +3,9 @@
 ## Firmware 3.0.0 / integration 2.2.0 — 2026-12-27
 - **More radio chips.** The transmitter firmware is now a shared core plus one
   package per radio, and your device YAML picks the radio on one line:
-  `radio-cc1101` (TI CC1101, tested), `radio-sx127x` (SX1276/77/78, e.g.
-  Ra-01/Ra-02, RFM95/96/98), `radio-sx126x` (SX1262/1268, e.g. Ebyte E22-400M),
-  `radio-sx1231` (RFM69). The SX chips send the collar's long preamble and
-  full 4-byte sync word themselves.
+  `radio-cc1101` (TI CC1101, tested) or `radio-sx127x` (SX1276/77/78, e.g.
+  Ra-01/Ra-02, RFM95/96/98). The SX127x sends the collar's long preamble and
+  full 4-byte sync word itself.
 - The device YAML pulls the firmware from this repository as ESPHome packages,
   so a fix reaches every board with a re-install.
 - Noise filter: a heard packet only counts if its CRC matches and its channel
@@ -14,8 +13,8 @@
   collar (firmware and integration both check).
 - New "Radio" diagnostic sensor; the integration shows the chip as the
   transmitter's model ("ESP32 + SX127x transmitter").
-- Radio self-test button for every chip.
-- CI compiles the firmware for all four radios; the protocol tests now cover
+- Radio self-test button for both chips.
+- CI compiles the firmware for both radios; the protocol tests now cover
   both the CC1101 and the SX framing.
 
 ## 2.1.1 — 2026-12-20

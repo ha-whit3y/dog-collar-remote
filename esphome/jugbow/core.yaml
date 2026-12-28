@@ -11,8 +11,6 @@
 #  pulls it in together with ONE radio package from this folder:
 #    radio-cc1101.yaml   TI CC1101 (e.g. Ebyte E07-M1101D)
 #    radio-sx127x.yaml   Semtech SX1276/77/78 (e.g. Ai-Thinker Ra-01/Ra-02, RFM95/96/98)
-#    radio-sx126x.yaml   Semtech SX1262/1268 (e.g. Ebyte E22-400M, Heltec boards)
-#    radio-sx1231.yaml   Semtech SX1231 (e.g. HopeRF RFM69)
 #
 #  WHAT A RADIO PACKAGE MUST PROVIDE (the contract between the two files)
 #    substitutions:  radio_chip   name shown on the "Radio" sensor

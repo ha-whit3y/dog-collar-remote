@@ -11,7 +11,7 @@
 # =============================================================================
 import base64, os, pathlib, re, sys
 
-RADIOS = ["cc1101", "sx127x", "sx126x", "sx1231"]
+RADIOS = ["cc1101", "sx127x"]
 here = pathlib.Path(__file__).resolve().parent
 device = (here.parent / "jugbow-transmitter.yaml").read_text()
 

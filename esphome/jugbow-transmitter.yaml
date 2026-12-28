@@ -13,11 +13,9 @@
 #
 #      radio-cc1101.yaml   TI CC1101            e.g. Ebyte E07-M1101D      tested
 #      radio-sx127x.yaml   SX1276 / 77 / 78     e.g. Ra-01, Ra-02, RFM96   not yet tested
-#      radio-sx126x.yaml   SX1262 / 1268        e.g. Ebyte E22-400M        not yet tested
-#      radio-sx1231.yaml   SX1231               e.g. RFM69 (H)(C)W         not yet tested
 #
 #  Wiring for each radio is in the README (Hardware) and at the top of its
-#  radio file. All of them use the same SPI pins on a Seeed XIAO ESP32-S3.
+#  radio file. Both use the same SPI pins on a Seeed XIAO ESP32-S3.
 #  Another ESP32 board? Set "board" and override the radio_*_pin
 #  substitutions (names are listed at the top of each radio file).
 #
@@ -40,7 +38,7 @@ packages:
     refresh: 1d
     files:
       - esphome/jugbow/core.yaml
-      - esphome/jugbow/radio-cc1101.yaml    # <-- YOUR RADIO: radio-cc1101 / radio-sx127x / radio-sx126x / radio-sx1231
+      - esphome/jugbow/radio-cc1101.yaml    # <-- YOUR RADIO: radio-cc1101 or radio-sx127x
 
 api:
   encryption:

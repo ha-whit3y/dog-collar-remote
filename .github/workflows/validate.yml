@@ -48,7 +48,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        radio: [cc1101, sx127x, sx126x, sx1231]
+        radio: [cc1101, sx127x]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6

@@ -3,8 +3,8 @@
 How the pieces fit:
 
     Transmitter  = this integration's config entry. It points at the ESPHome
-                   device ("Jugbow Transmitter") that owns the radio (CC1101, SX127x,
-                   SX126x or SX1231; firmware 3.0+ reports which).
+                   device ("Jugbow Transmitter") that owns the radio (CC1101 or SX127x;
+                   firmware 3.0+ reports which).
     Collar       = a sub-entry under the transmitter: a name, the remote ID
                    and channel the collar obeys, and its own safety limits.
     Hub          = hub.py; the one place that enforces the limits and calls

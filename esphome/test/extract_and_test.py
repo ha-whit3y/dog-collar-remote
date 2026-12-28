@@ -10,7 +10,7 @@
 #  3. Compiles with g++ and runs it against cases.txt (104 packets from real
 #     Flipper Zero captures, remote ID replaced and CRC recomputed): builds each one,
 #     puts it on the "air" the way each radio family frames it (CC1101: chip
-#     preamble + refilled preamble bytes; SX127x/SX126x/SX1231: 132-byte
+#     preamble + refilled preamble bytes; SX127x: 132-byte
 #     preamble + 4-byte sync), checks the 1056-bit preamble, finds the sync
 #     word the way the radio does, parses it back, flips every bit to make
 #     sure the CRC catches it, and checks the noise filter.

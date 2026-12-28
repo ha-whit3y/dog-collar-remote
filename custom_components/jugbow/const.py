@@ -38,7 +38,7 @@ CONF_ESPHOME_ENTRY: Final = "esphome_entry_id"
 # Name of the firmware's learn-mode text sensor, as the ESPHome YAML names it.
 HEARD_SENSOR_NAME: Final = "Heard packet"
 # Firmware 3.0+: diagnostic text sensor naming the radio chip it was built
-# for (CC1101, SX127x, SX126x, SX1231). Shown as the transmitter's model.
+# for (CC1101 or SX127x). Shown as the transmitter's model.
 RADIO_SENSOR_NAME: Final = "Radio"
 
 # -----------------------------------------------------------------------------
