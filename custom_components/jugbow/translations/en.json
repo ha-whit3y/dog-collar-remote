@@ -3,8 +3,8 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "Add a Jugbow transmitter",
-        "description": "Pick the ESPHome device that has the CC1101 radio. You add collars afterwards, from this integration's page (Auto-add from remote, or Add collar).",
+        "title": "Set up Jugbow Dog Collar Remote",
+        "description": "Pick the ESPHome device that is your first transmitter (an ESP32 with a CC1101 or Ra-02 radio running the jugbow firmware). Afterwards, on this integration's page, you can add more transmitters and your collars (Auto-add from remote, or Add collar). Any transmitter can send to any collar.",
         "data": {
           "esphome_entry_id": "Transmitter"
         }
@@ -28,10 +28,29 @@
       "already_configured": "That is already set up.",
       "no_esphome_devices": "No ESPHome devices are set up yet. Add the transmitter in the ESPHome integration first.",
       "transmitter_gone": "The transmitter that heard this collar was removed.",
-      "collar_added": "{name} was added. It's under the transmitter on the Jugbow Dog Collar Remote integration page."
+      "collar_added": "{name} was added. It's on the Jugbow Dog Collar Remote integration page.",
+      "single_instance_allowed": "Jugbow Dog Collar Remote is already set up. To add another transmitter, open its integration page and select Add transmitter."
     }
   },
   "config_subentries": {
+    "transmitter": {
+      "initiate_flow": {
+        "user": "Add transmitter"
+      },
+      "entry_type": "Transmitter",
+      "step": {
+        "user": {
+          "title": "Add a transmitter",
+          "description": "Pick another ESPHome device running the jugbow firmware. Every transmitter can send to every collar; the dashboard card lets you choose which one sends.",
+          "data": {
+            "esphome_entry_id": "Transmitter"
+          }
+        }
+      },
+      "abort": {
+        "no_esphome_devices": "There is no ESPHome device left to add. Set the new transmitter up in the ESPHome integration first."
+      }
+    },
     "collar": {
       "initiate_flow": {
         "user": "Add collar",
@@ -109,10 +128,10 @@
         "listen": "Listening on {transmitter}… Press and release any button on the collar's remote now, close to the transmitter (a short Beep is best). Gives up after {seconds} seconds."
       },
       "abort": {
-        "not_loaded": "The transmitter isn't running. Check its ESPHome device is online, then try again.",
-        "cannot_hear": "This transmitter has no \"Heard packet\" sensor, so it can't listen. Flash the jugbow 2.x firmware from this repository, then try again.",
+        "not_loaded": "The integration isn't running. Check your transmitters' ESPHome devices are online, then try again.",
+        "cannot_hear": "None of your transmitters has a \"Heard packet\" sensor, so they can't listen. Flash the jugbow firmware from this repository, then try again.",
         "already_learned": "Remote {remote_id} channel {channel} is already set up as {name}.",
-        "collar_added": "{name} was added. It's under the transmitter on this page."
+        "collar_added": "{name} was added. It's on this page."
       }
     }
   },
@@ -145,6 +164,13 @@
     "sensor": {
       "last_command": {
         "name": "Last command"
+      },
+      "transmitter_status": {
+        "name": "Status",
+        "state": {
+          "online": "Online",
+          "offline": "Offline"
+        }
       }
     }
   },
@@ -177,6 +203,10 @@
         "hold": {
           "name": "Hold",
           "description": "Keep repeating until Release."
+        },
+        "transmitter": {
+          "name": "Transmitter",
+          "description": "Which transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
         }
       }
     },
@@ -187,6 +217,10 @@
         "collar": {
           "name": "Collar",
           "description": "The collar device."
+        },
+        "transmitter": {
+          "name": "Transmitter",
+          "description": "Which transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
         }
       }
     },
@@ -197,6 +231,10 @@
         "collar": {
           "name": "Collar",
           "description": "The collar device."
+        },
+        "transmitter": {
+          "name": "Transmitter",
+          "description": "Which transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
         }
       }
     }

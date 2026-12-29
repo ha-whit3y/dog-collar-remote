@@ -11,10 +11,10 @@ This repository has three parts:
 
 | Part | Folder | What it is |
 |---|---|---|
-| Integration | `custom_components/jugbow/` | The transmitter is the integration; **each collar is its own entry** under it, with its own safety limits |
+| Integration | `custom_components/jugbow/` | One integration entry holding your **transmitters** and **collars**; any transmitter can send to any collar, and each collar has its own safety limits |
 | Card | `custom_components/jugbow/frontend/` | A remote-style dashboard card, installed automatically with the integration |
-| Firmware | `esphome/` | The ESPHome configuration for the transmitter: a shared core plus one package per radio chip |
-| Hardware | `docs/` | Wiring diagrams for the transmitter ([below](#hardware)) |
+| Firmware | `esphome/` | The ESPHome configuration for a transmitter: a shared core plus one package per radio chip |
+| Hardware | `docs/` | Wiring diagrams for a transmitter ([below](#hardware)) |
 
 ## How it works
 
@@ -25,16 +25,19 @@ This repository has three parts:
  Jugbow remote pressed nearby ──► "Heard packet" ──► "New collar found" in HA
 ```
 
-* **The transmitter** is one integration entry. It points at the ESPHome
-  device that has the radio.
+* **Transmitters**: each one is an ESPHome device with a radio (CC1101 or
+  Ra-02), added on the integration page (**Add transmitter**). You can have
+  several, e.g. one in the house and one in the workshop, each with either
+  radio. **Any transmitter can send to any collar**; the card has a
+  "Send through" dropdown when there's more than one.
 * **Each collar** is a sub-entry: a name, the remote ID and channel it obeys,
   and its own **safety limits** (allow shock, max shock level, longest hold).
   The limits are enforced by the integration before anything is sent; the
   firmware keeps only the protocol's own maximums as a last safety net.
 * **Adding a collar**: on the integration page, select **Auto-add from remote**
-  and press a button on the collar's remote near the transmitter; the remote
+  and press a button on the collar's remote near any transmitter; the remote
   ID and channel are filled in for you. (**Add collar** lets you type them
-  instead, and a remote pressed near the transmitter at any other time shows
+  instead, and a remote pressed near a transmitter at any other time shows
   up as *Discovered* on the Integrations page.)
 * **Holding a button works like the real remote**: press = one packet, hold =
   keeps repeating until you let go (or until the collar's longest-hold limit).
@@ -143,8 +146,9 @@ Module notes:
    **Custom repositories** → add this repository's URL, type **Integration**.
 2. Install **Jugbow Dog Collar Remote**, then restart Home Assistant.
 3. **Settings → Devices & services → Add integration → Jugbow Dog Collar Remote**, and
-   pick the transmitter.
-4. Add collars: on the integration page select **Auto-add from remote** and
+   pick your (first) transmitter.
+4. More transmitters: on the integration page select **Add transmitter**.
+5. Add collars: on the integration page select **Auto-add from remote** and
    press a button on the collar's remote, or use **Add collar** to type the
    remote ID and channel.
 
@@ -157,11 +161,15 @@ type: custom:jugbow-remote-card
 # optional
 title: Trainer remote
 collar: Rex          # collar shown first (the card remembers your last pick)
+transmitter: Workshop  # transmitter selected first (also remembered)
+show_transmitter: true # show the transmitter dropdown even with only one
 ```
 
-The card finds every collar by itself. It shows a collar dropdown (name, with
-remote ID and channel underneath), a dial per command (beep 1–8, vibrate
-1–16, shock 1–that collar's limit), press-and-hold buttons and STOP.
+The card finds every collar and transmitter by itself. It shows a collar
+dropdown (name, with remote ID and channel underneath), a **Send through**
+dropdown when you have two or more transmitters (each with its radio chip and
+online / offline), a dial per command (beep 1–8, vibrate 1–16, shock 1–that
+collar's limit), press-and-hold buttons and STOP.
 
 ## Entities per collar
 
@@ -174,6 +182,11 @@ Each collar is a device with:
 | `button.<collar>_stop` | Interrupt the collar (sends Beep 1) |
 | `sensor.<collar>_last_command` | Last command sent; its attributes feed the card |
 
+Each transmitter is a device too, with `sensor.<transmitter>_status`
+(online / offline; attributes: radio chip, device ID) that feeds the card's
+transmitter dropdown. Its model line shows the radio, e.g.
+"ESP32 + SX127x transmitter".
+
 The limits themselves are not entities on purpose — change them under the
 collar on the integration page (**⋮ → Reconfigure**), so nothing on a
 dashboard can raise them.
@@ -182,11 +195,24 @@ dashboard can raise them.
 
 | Service | Fields | |
 |---|---|---|
-| `jugbow.press` | `collar` (device), `mode` (beep/vibrate/shock), `level` (optional), `hold` | Send now; with `hold: true` keep repeating until `jugbow.release` |
-| `jugbow.release` | `collar` | Stop repeating |
-| `jugbow.stop` | `collar` | Interrupt the collar |
+| `jugbow.press` | `collar` (device), `mode` (beep/vibrate/shock), `level` (optional), `hold`, `transmitter` (optional device) | Send now; with `hold: true` keep repeating until `jugbow.release` |
+| `jugbow.release` | `collar`, `transmitter` (optional) | Stop repeating |
+| `jugbow.stop` | `collar`, `transmitter` (optional) | Interrupt the collar |
 
-An event `jugbow_sent` is fired for every command sent.
+Which transmitter sends when you leave `transmitter` out: **press** uses the
+first transmitter by name; **release** goes to the one this collar was last
+sent through (the one repeating); **stop** sends its Beep 1 through that same
+one and releases every other transmitter, so nothing keeps repeating anywhere.
+
+An event `jugbow_sent` is fired for every command sent (with the
+transmitter's name).
+
+### Upgrading from 2.2 or earlier
+
+Before 2.3, each transmitter was its own integration entry. On the first
+start after updating, the entry is converted in place: its transmitter becomes
+the first transmitter sub-entry, and the collars stay exactly as they were
+(same devices, entity IDs and dashboard).
 
 ## Tests
 

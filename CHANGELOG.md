@@ -1,5 +1,23 @@
 # Changelog
 
+## Integration 2.3.0 — 2026-12-29 (branch `multi-radio`, not released)
+- **Several transmitters, any collar.** The integration is now one entry,
+  "Jugbow Dog Collar Remote", holding transmitters and collars side by side.
+  **Add transmitter** on the integration page adds another ESPHome
+  transmitter (CC1101 or Ra-02); any transmitter can send to any collar.
+- The card gets a **Send through** dropdown when there are two or more
+  transmitters (with each one's radio chip and online / offline). Your pick
+  is remembered per browser; `transmitter:` and `show_transmitter:` card
+  options.
+- `jugbow.press` / `release` / `stop` take an optional `transmitter`
+  (device). A held command is released on the transmitter that is
+  repeating; Stop releases every transmitter.
+- Every transmitter listens: Auto-add from remote and Discovered work near
+  any of them.
+- New per-transmitter **Status** sensor (online / offline, radio chip).
+- Existing 2.x entries are migrated in place on start-up; collars, entity
+  IDs and dashboards are unchanged.
+
 ## Firmware 3.0.0 / integration 2.2.0 — 2026-12-27
 - **More radio chips.** The transmitter firmware is now a shared core plus one
   package per radio, and your device YAML picks the radio on one line:
