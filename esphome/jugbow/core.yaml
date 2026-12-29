@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.1, shared core
+#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.2, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -69,7 +69,7 @@ esphome:
   friendly_name: ${friendly_name}
   project:
     name: "ha-whit3y.jugbow-ha"
-    version: "3.0.1"
+    version: "3.0.2"
   on_boot:
     # ---- Radio boot check ---------------------------------------------------
     # Runs BEFORE the SPI bus and the radio component start (they are at

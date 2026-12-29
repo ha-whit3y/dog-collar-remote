@@ -1,5 +1,10 @@
 # Changelog
 
+## Firmware 3.0.2 — 2026-12-28 (branch `multi-radio`, not released)
+- WiFi back to ESPHome's defaults: removed `power_save_mode: none` (added in
+  1.4.1, suspected of causing the connection drops) and 3.0.1's lower
+  transmit power.
+
 ## Firmware 3.0.1 — 2026-12-28 (branch `multi-radio`, not released)
 - **Radio boot check**: waits up to 3 s for the radio to answer before the
   radio component starts (it used to get one try and then stayed off until a

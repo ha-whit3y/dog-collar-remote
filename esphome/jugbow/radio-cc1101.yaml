@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.0.1
+#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.0.2
 #  Radio package: Texas Instruments CC1101, 433 MHz (e.g. Ebyte E07-M1101D).
 #  Tested with the collars (Dec 2026): 5 of 5 beeps after the frequency trim.
 #
