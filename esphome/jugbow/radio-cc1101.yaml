@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.0.0
+#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.0.1
 #  Radio package: Texas Instruments CC1101, 433 MHz (e.g. Ebyte E07-M1101D).
 #  Tested with the collars (Dec 2026): 5 of 5 beeps after the frequency trim.
 #
@@ -26,6 +26,9 @@ substitutions:
   radio_mosi_pin: GPIO9         # D10
   radio_cs_pin: GPIO2           # D1
   radio_gdo0_pin: GPIO1         # D0
+  radio_rst_pin: ""             # the CC1101 has no reset pin
+  radio_probe_cmd: "0xF1"       # boot check: read the VERSION status register...
+  radio_probe_ok: "0x14, 0x04"  # ...what CC1101s answer
 
 # -----------------------------------------------------------------------------
 #  CC1101 radio — PACKET MODE (new in 1.4.0)

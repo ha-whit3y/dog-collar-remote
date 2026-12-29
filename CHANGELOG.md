@@ -1,5 +1,13 @@
 # Changelog
 
+## Firmware 3.0.1 — 2026-12-28 (branch `multi-radio`, not released)
+- **Radio boot check**: waits up to 3 s for the radio to answer before the
+  radio component starts (it used to get one try and then stayed off until a
+  reboot). If there is no answer it looks for swapped SPI wires and an
+  undriven MISO. The result is on the new **Radio check** sensor.
+- SX127x SPI clock lowered from 8 MHz to 1 MHz, for hand-soldered wiring.
+- Example device YAML: WiFi transmit power lowered to 8.5 dBm.
+
 ## Integration 2.3.0 — 2026-12-29 (branch `multi-radio`, not released)
 - **Several transmitters, any collar.** The integration is now one entry,
   "Jugbow Dog Collar Remote", holding transmitters and collars side by side.

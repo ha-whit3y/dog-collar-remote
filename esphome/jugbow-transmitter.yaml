@@ -1,6 +1,6 @@
 # =============================================================================
 #  jugbow-transmitter.yaml — Jugbow dog-collar transmitter for Home Assistant
-#  jugbow-ha firmware v3.0.0
+#  jugbow-ha firmware v3.0.1
 #
 #  Copy this file into the ESPHome Device Builder (or your ESPHome folder),
 #  pick YOUR RADIO on the one marked line below, and install.
@@ -34,7 +34,7 @@ substitutions:
 packages:
   jugbow:
     url: https://github.com/ha-whit3y/jugbow-ha
-    ref: main                   # or a release tag such as v3.0.0, to pin a version
+    ref: main                   # or a release tag such as v3.0.1, to pin a version
     refresh: 1d
     files:
       - esphome/jugbow/core.yaml
@@ -57,6 +57,10 @@ wifi:
   # Keep the WiFi radio awake all the time: with ESPHome's default "light"
   # power saving, Send / Stop presses arrive late and in bunches.
   power_save_mode: none
+  # Transmit WiFi more gently than the default (about 20 dBm). Full power draws
+  # big current bursts and can be distorted on small boards, which shows up as
+  # dropped connections although the signal reading looks fine.
+  output_power: 8.5dB
   ap:
     ssid: "$ap_ssid Hotspot"
     password: !secret ap_password

@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.0, shared core
+#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.1, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -14,6 +14,10 @@
 #
 #  WHAT A RADIO PACKAGE MUST PROVIDE (the contract between the two files)
 #    substitutions:  radio_chip   name shown on the "Radio" sensor
+#                    radio_clk_pin / _miso_pin / _mosi_pin / _cs_pin / _rst_pin
+#                    (_rst_pin "" if the chip has none), and for the boot check
+#                    radio_probe_cmd (SPI byte that reads the chip's version)
+#                    and radio_probe_ok (the versions that mean "alive")
 #    a radio component with id "radio", whose on_packet runs
 #        script jb_rx (pkt = the 10 bytes after the sync word, rssi = dBm)
 #    scripts:
@@ -65,13 +69,113 @@ esphome:
   friendly_name: ${friendly_name}
   project:
     name: "ha-whit3y.jugbow-ha"
-    version: "3.0.0"
+    version: "3.0.1"
   on_boot:
+    # ---- Radio boot check ---------------------------------------------------
+    # Runs BEFORE the SPI bus and the radio component start (they are at
+    # priority 1000 and below). It talks to the chip by hand, slowly, and:
+    #   - waits up to 3 s for the radio to answer. The radio component itself
+    #     asks only once, 10 ms after reset, and stays off if that one read
+    #     fails, so a slow power-up used to disable the radio until a reboot;
+    #   - if it never answers, tries the four SPI wires in every order (to
+    #     find swapped wires) and checks whether MISO is driven at all.
+    # The result goes to the "Radio check" sensor, so it can be read in Home
+    # Assistant even when the WiFi link is too poor to stream the log.
+    # Sends nothing over the air. Pins use the weakest drive (about 5 mA).
+    - priority: 1100
+      then:
+        - lambda: |-
+            auto num = [](const char *t) -> int { return strlen(t) > 4 ? atoi(t + 4) : -1; };  // "GPIO7" -> 7
+            const int clk = num("${radio_clk_pin}"), miso = num("${radio_miso_pin}");
+            const int mosi = num("${radio_mosi_pin}"), cs = num("${radio_cs_pin}");
+            const int rst = num("${radio_rst_pin}");
+            const uint8_t good[] = {${radio_probe_ok}};
+
+            auto input = [](int p, bool up) {
+              gpio_reset_pin((gpio_num_t) p);
+              gpio_set_direction((gpio_num_t) p, GPIO_MODE_INPUT);
+              gpio_set_pull_mode((gpio_num_t) p, up ? GPIO_PULLUP_ONLY : GPIO_PULLDOWN_ONLY);
+            };
+            auto output = [](int p, int level) {
+              gpio_reset_pin((gpio_num_t) p);
+              gpio_set_drive_capability((gpio_num_t) p, GPIO_DRIVE_CAP_0);
+              gpio_set_level((gpio_num_t) p, level);
+              gpio_set_direction((gpio_num_t) p, GPIO_MODE_OUTPUT);
+            };
+            // One slow (about 50 kHz) SPI mode 0 read of the version register.
+            auto read_id = [&](int c, int so, int si, int ss) -> uint8_t {
+              output(ss, 1); output(c, 0); output(si, 0); input(so, true);
+              delayMicroseconds(50);
+              gpio_set_level((gpio_num_t) ss, 0);
+              delayMicroseconds(200);                 // CC1101: crystal start-up
+              uint16_t out = (uint16_t) (${radio_probe_cmd}) << 8, in = 0;
+              for (int i = 15; i >= 0; i--) {
+                gpio_set_level((gpio_num_t) si, (out >> i) & 1);
+                delayMicroseconds(10);
+                gpio_set_level((gpio_num_t) c, 1);
+                in = (in << 1) | gpio_get_level((gpio_num_t) so);
+                delayMicroseconds(10);
+                gpio_set_level((gpio_num_t) c, 0);
+              }
+              gpio_set_level((gpio_num_t) ss, 1);
+              return in & 0xFF;
+            };
+            auto ok = [&](uint8_t v) { for (uint8_t g : good) if (v == g) return true; return false; };
+
+            char msg[160];
+            uint8_t v = 0;
+            int tries = 0;
+            bool alive = false;
+            if (rst >= 0) {                           // reset pulse, then let go of it
+              output(rst, 0); delayMicroseconds(2000); output(rst, 1); delay(15);
+            }
+            for (; tries < 30 && !alive; tries++) {   // 30 x 100 ms = 3 s
+              v = read_id(clk, miso, mosi, cs);
+              alive = ok(v);
+              if (!alive) { App.feed_wdt(); delay(100); }
+            }
+            if (alive) {
+              snprintf(msg, sizeof(msg), "OK: chip 0x%02X, answered on try %d", v, tries);
+            } else {
+              // ---- Swapped wires? Every order of the four SPI pins ----------
+              const int p[4] = {clk, miso, mosi, cs};
+              msg[0] = 0;
+              for (int a = 0; a < 4 && !msg[0]; a++)
+                for (int b = 0; b < 4 && !msg[0]; b++)
+                  for (int c = 0; c < 4 && !msg[0]; c++) {
+                    if (a == b || a == c || b == c) continue;
+                    int d = 6 - a - b - c;
+                    for (int q : p) input(q, true);   // let go of all four first
+                    // Twice, so one stray bit pattern can't fool it
+                    if (ok(read_id(p[a], p[b], p[c], p[d])) && ok(read_id(p[a], p[b], p[c], p[d])))
+                      snprintf(msg, sizeof(msg), "SWAPPED WIRES: chip answers with SCK=GPIO%d MISO=GPIO%d MOSI=GPIO%d CS=GPIO%d",
+                               p[a], p[b], p[c], p[d]);
+                  }
+              if (!msg[0]) {
+                // ---- Is MISO driven while the chip is selected? -------------
+                // A live chip holds the line, whatever our weak pull resistor
+                // does; a line nobody drives simply follows the pull.
+                for (int q : p) input(q, true);
+                delayMicroseconds(100);
+                int l_clk = gpio_get_level((gpio_num_t) clk), l_si = gpio_get_level((gpio_num_t) mosi);
+                int l_cs = gpio_get_level((gpio_num_t) cs);
+                output(clk, 0); output(mosi, 0); output(cs, 0);
+                input(miso, true);  delayMicroseconds(200); int up = gpio_get_level((gpio_num_t) miso);
+                input(miso, false); delayMicroseconds(200); int dn = gpio_get_level((gpio_num_t) miso);
+                gpio_set_level((gpio_num_t) cs, 1);
+                snprintf(msg, sizeof(msg), "NO ANSWER: read 0x%02X; MISO %s; idle SCK/MOSI/CS %d%d%d", v,
+                         up && !dn ? "not driven" : !up && !dn ? "held low" : up && dn ? "held high" : "unstable",
+                         l_clk, l_si, l_cs);
+              }
+            }
+            for (int q : {clk, miso, mosi, cs}) gpio_reset_pin((gpio_num_t) q);   // hand over to the SPI driver
+            id(g_radio_check) = msg;
+            ESP_LOGI("jugbow", "Radio check: %s", msg);
     # Late in boot, after the radio is configured: apply the saved frequency
     # trim (the radio package's radio_retune also starts it listening).
-    priority: -100
-    then:
-      - script.execute: radio_retune
+    - priority: -100
+      then:
+        - script.execute: radio_retune
 
 esp32:
   board: ${board}
@@ -178,6 +282,8 @@ globals:
     initial_value: "0"
   - id: g_pkt            # the 10 command bytes tx_once built for radio_send
     type: std::array<uint8_t, 10>
+  - id: g_radio_check    # result of the radio boot check, for "Radio check"
+    type: std::string
   - id: g_tx_error       # radio_send's result: "" = sent, else a short reason
     type: std::string
 
@@ -466,6 +572,15 @@ text_sensor:
     entity_category: diagnostic
     update_interval: 3600s
     lambda: 'return {"${radio_chip}"};'
+
+  # ---- Did the radio answer at start-up? (see on_boot at the top) ----
+  - platform: template
+    id: radio_check_sensor
+    name: Radio check
+    icon: mdi:stethoscope
+    entity_category: diagnostic
+    update_interval: 60s
+    lambda: 'return id(g_radio_check);'
 
 number:
   # ---- Radio tuning ----
