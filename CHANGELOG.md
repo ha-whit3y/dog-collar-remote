@@ -1,5 +1,9 @@
 # Changelog
 
+## Firmware 3.0.3 — 2026-12-28 (branch `multi-radio`, not released)
+- Radio boot check: when the radio doesn't answer, searches every combination
+  of header pins for it and reports what each pin is connected to.
+
 ## Firmware 3.0.2 — 2026-12-28 (branch `multi-radio`, not released)
 - WiFi back to ESPHome's defaults: removed `power_save_mode: none` (added in
   1.4.1, suspected of causing the connection drops) and 3.0.1's lower

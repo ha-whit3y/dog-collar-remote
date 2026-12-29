@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.2, shared core
+#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.3, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -69,7 +69,7 @@ esphome:
   friendly_name: ${friendly_name}
   project:
     name: "ha-whit3y.jugbow-ha"
-    version: "3.0.2"
+    version: "3.0.3"
   on_boot:
     # ---- Radio boot check ---------------------------------------------------
     # Runs BEFORE the SPI bus and the radio component start (they are at
@@ -77,8 +77,8 @@ esphome:
     #   - waits up to 3 s for the radio to answer. The radio component itself
     #     asks only once, 10 ms after reset, and stays off if that one read
     #     fails, so a slow power-up used to disable the radio until a reboot;
-    #   - if it never answers, tries the four SPI wires in every order (to
-    #     find swapped wires) and checks whether MISO is driven at all.
+    #   - if it never answers, looks for it on every other combination of
+    #     header pins, and reports what each pin seems to be connected to.
     # The result goes to the "Radio check" sensor, so it can be read in Home
     # Assistant even when the WiFi link is too poor to stream the log.
     # Sends nothing over the air. Pins use the weakest drive (about 5 mA).
@@ -137,35 +137,52 @@ esphome:
             if (alive) {
               snprintf(msg, sizeof(msg), "OK: chip 0x%02X, answered on try %d", v, tries);
             } else {
-              // ---- Swapped wires? Every order of the four SPI pins ----------
-              const int p[4] = {clk, miso, mosi, cs};
+              // ---- Wires on other pins? ------------------------------------
+              // Try every way of putting the four SPI wires on the 11 header
+              // pins of the XIAO (D0-D10): 7920 orders, about 5 s. Three
+              // matching reads in a row, so noise can't fool it.
+              const int hdr[11] = {1, 2, 3, 4, 5, 6, 43, 44, 7, 8, 9};   // D0..D10
+              for (int q : hdr) input(q, true);
               msg[0] = 0;
-              for (int a = 0; a < 4 && !msg[0]; a++)
-                for (int b = 0; b < 4 && !msg[0]; b++)
-                  for (int c = 0; c < 4 && !msg[0]; c++) {
-                    if (a == b || a == c || b == c) continue;
-                    int d = 6 - a - b - c;
-                    for (int q : p) input(q, true);   // let go of all four first
-                    // Twice, so one stray bit pattern can't fool it
-                    if (ok(read_id(p[a], p[b], p[c], p[d])) && ok(read_id(p[a], p[b], p[c], p[d])))
-                      snprintf(msg, sizeof(msg), "SWAPPED WIRES: chip answers with SCK=GPIO%d MISO=GPIO%d MOSI=GPIO%d CS=GPIO%d",
-                               p[a], p[b], p[c], p[d]);
-                  }
+              for (int a = 0; a < 11 && !msg[0]; a++) {
+                for (int b = 0; b < 11 && !msg[0]; b++) {
+                  App.feed_wdt();
+                  for (int c = 0; c < 11 && !msg[0]; c++)
+                    for (int d = 0; d < 11 && !msg[0]; d++) {
+                      if (a == b || a == c || a == d || b == c || b == d || c == d) continue;
+                      bool hit = true;
+                      for (int n = 0; n < 3 && hit; n++) hit = ok(read_id(hdr[a], hdr[b], hdr[c], hdr[d]));
+                      for (int q : {a, b, c, d}) input(hdr[q], true);    // let go again
+                      if (hit)
+                        snprintf(msg, sizeof(msg), "WIRED DIFFERENTLY: chip answers with SCK=D%d MISO=D%d MOSI=D%d CS=D%d", a, b, c, d);
+                    }
+                }
+                delay(1);
+              }
               if (!msg[0]) {
-                // ---- Is MISO driven while the chip is selected? -------------
-                // A live chip holds the line, whatever our weak pull resistor
-                // does; a line nobody drives simply follows the pull.
-                for (int q : p) input(q, true);
-                delayMicroseconds(100);
-                int l_clk = gpio_get_level((gpio_num_t) clk), l_si = gpio_get_level((gpio_num_t) mosi);
-                int l_cs = gpio_get_level((gpio_num_t) cs);
+                // ---- What is each header pin connected to? -------------------
+                // Pull it up, then down, with the ESP32's weak resistor:
+                //   . follows the pull = nothing drives it (an open wire, or a
+                //     chip INPUT such as SCK / MOSI / NSS)
+                //   L stays low  = something holds it low (a live radio's DIO0,
+                //     a short to GND, or a radio without power)
+                //   H stays high = something holds it high
+                char map[12] = {0};
+                for (int k = 0; k < 11; k++) {
+                  input(hdr[k], true);  delayMicroseconds(500); int up = gpio_get_level((gpio_num_t) hdr[k]);
+                  input(hdr[k], false); delayMicroseconds(500); int dn = gpio_get_level((gpio_num_t) hdr[k]);
+                  input(hdr[k], true);
+                  map[k] = up && !dn ? '.' : !up && !dn ? 'L' : up && dn ? 'H' : '?';
+                }
+                // MISO again, now with the chip selected on the expected pins:
+                // a live radio must take hold of it.
                 output(clk, 0); output(mosi, 0); output(cs, 0);
-                input(miso, true);  delayMicroseconds(200); int up = gpio_get_level((gpio_num_t) miso);
-                input(miso, false); delayMicroseconds(200); int dn = gpio_get_level((gpio_num_t) miso);
+                input(miso, true);  delayMicroseconds(500); int up = gpio_get_level((gpio_num_t) miso);
+                input(miso, false); delayMicroseconds(500); int dn = gpio_get_level((gpio_num_t) miso);
                 gpio_set_level((gpio_num_t) cs, 1);
-                snprintf(msg, sizeof(msg), "NO ANSWER: read 0x%02X; MISO %s; idle SCK/MOSI/CS %d%d%d", v,
-                         up && !dn ? "not driven" : !up && !dn ? "held low" : up && dn ? "held high" : "unstable",
-                         l_clk, l_si, l_cs);
+                snprintf(msg, sizeof(msg), "NO ANSWER on any pins: read 0x%02X; MISO %s; D0-D10 %s", v,
+                         up && !dn ? "not driven" : !up && !dn ? "held low" : up && dn ? "held high" : "unstable", map);
+                for (int q : hdr) gpio_reset_pin((gpio_num_t) q);
               }
             }
             for (int q : {clk, miso, mosi, cs}) gpio_reset_pin((gpio_num_t) q);   // hand over to the SPI driver
