@@ -4,8 +4,8 @@
 
 Control dog-training collars (beep, vibrate, shock) from Home Assistant,
 through a small DIY 433 MHz transmitter: a Seeed XIAO ESP32-S3 plus a 433 MHz
-radio module, running ESPHome. Four radio chips are supported: the CC1101 and
-the SX1276/77/78 (e.g. Ai-Thinker Ra-02).
+radio module, running ESPHome. Two kinds of radio
+work: the CC1101 and the SX1276/77/78 family (e.g. Ai-Thinker Ra-02).
 
 ### Supported collars
 
