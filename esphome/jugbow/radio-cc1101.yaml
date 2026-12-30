@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.0.4
+#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.1.0
 #  Radio package: Texas Instruments CC1101, 433 MHz (e.g. Ebyte E07-M1101D).
 #  Tested with the collars (Dec 2026): 5 of 5 beeps after the frequency trim.
 #
@@ -12,8 +12,8 @@
 #      3  GDO0          D0         1      CC1101 -> ESP32 "packet ready" line
 #      4  CSN           D1         2      SPI chip select
 #      5  SCK           D8         7      SPI clock
-#      6  MOSI          D10        9      SPI data out
-#      7  MISO (GDO1)   D9         8      SPI data in
+#      6  MOSI          D5         6      SPI data out
+#      7  MISO (GDO1)   D4         5      SPI data in
 #      8  GDO2          D3         4      not used (leave it wired or not)
 #    Decoupling: 10 uF (+ ideally 100 nF) across pins 1 and 2, at the module.
 #    The E07-M1101D header is 2x4: wire by the names printed on the module.
@@ -22,8 +22,8 @@
 substitutions:
   radio_chip: CC1101
   radio_clk_pin: GPIO7          # D8
-  radio_miso_pin: GPIO8         # D9
-  radio_mosi_pin: GPIO9         # D10
+  radio_miso_pin: GPIO5         # D4 (was D9 / GPIO8 before 3.1.0)
+  radio_mosi_pin: GPIO6         # D5 (was D10 / GPIO9 before 3.1.0)
   radio_cs_pin: GPIO2           # D1
   radio_gdo0_pin: GPIO1         # D0
   radio_rst_pin: ""             # the CC1101 has no reset pin

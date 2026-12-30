@@ -1,9 +1,9 @@
 # =============================================================================
-#  esphome/jugbow/radio-sx127x.yaml — jugbow-ha firmware v3.0.4
+#  esphome/jugbow/radio-sx127x.yaml — jugbow-ha firmware v3.1.0
 #  Radio package: Semtech SX1276 / SX1277 / SX1278 in FSK mode
 #  (e.g. Ai-Thinker Ra-01 / Ra-02, HopeRF RFM95 / RFM96 / RFM98 — use a
 #  433 MHz version: Ra-02 and RFM96/98 are; Ra-01 is too).
-#  Status: written Dec 2026, not yet tested with the collars.
+#  Status: tested with a Ra-02 and a real collar (Dec 2026).
 #
 #  WIRING (Seeed XIAO ESP32-S3 + Ra-02 on its blue breakout board; change the
 #  pins in substitutions below, or override them in your device YAML)
@@ -13,8 +13,8 @@
 #      3.3V                 3V3        -      3.3 V ONLY (5 V destroys the SX1278)
 #      NSS                  D1         2      SPI chip select
 #      SCK                  D8         7      SPI clock
-#      MOSI                 D10        9      SPI data out
-#      MISO                 D9         8      SPI data in
+#      MOSI                 D5         6      SPI data out
+#      MISO                 D4         5      SPI data in
 #      RST                  D2         3      radio reset (REQUIRED)
 #      DIO0                 D0         1      packet sent / packet received
 #      DIO2                 D3         4      not used (leave it wired or not)
@@ -36,8 +36,8 @@
 substitutions:
   radio_chip: SX127x
   radio_clk_pin: GPIO7          # D8
-  radio_miso_pin: GPIO8         # D9
-  radio_mosi_pin: GPIO9         # D10
+  radio_miso_pin: GPIO5         # D4 (was D9 / GPIO8 before 3.1.0)
+  radio_mosi_pin: GPIO6         # D5 (was D10 / GPIO9 before 3.1.0)
   radio_cs_pin: GPIO2           # D1  -> NSS
   radio_rst_pin: GPIO3          # D2  -> RST
   radio_dio0_pin: GPIO1         # D0  <- DIO0

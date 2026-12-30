@@ -56,11 +56,11 @@ for **433 MHz**: most of these chips are also sold in 868/915 MHz versions.
 | Radio package | Chip | Example modules | Status |
 |---|---|---|---|
 | `radio-cc1101` | TI CC1101 | Ebyte E07-M1101D | Tested with the collars |
-| `radio-sx127x` | Semtech SX1276 / 77 / 78 | Ai-Thinker Ra-01, Ra-02; HopeRF RFM96 / RFM98 | Not tested yet |
+| `radio-sx127x` | Semtech SX1276 / 77 / 78 | Ai-Thinker Ra-01, Ra-02; HopeRF RFM96 / RFM98 | Tested with the collars (Ra-02) |
 
 The SX127x sends the collar's long wake-up preamble and its full 4-byte
 sync word itself, and transmits at up to +17 dBm (the CC1101 manages about
-+10). The CC1101 is the one proven with real collars so far.
++10).
 
 ### Wiring
 
@@ -73,8 +73,8 @@ between boards.
 | GND | — | GND | GND |
 | 3V3 | — | VCC | 3.3V |
 | D8 | GPIO7 | SCK | SCK |
-| D9 | GPIO8 | MISO (GDO1) | MISO |
-| D10 | GPIO9 | MOSI | MOSI |
+| D4 | GPIO5 | MISO (GDO1) | MISO |
+| D5 | GPIO6 | MOSI | MOSI |
 | D1 | GPIO2 | CSN | NSS |
 | D0 | GPIO1 | GDO0 | DIO0 |
 | D2 | GPIO3 | — | RST (required) |
@@ -91,6 +91,11 @@ right next to GND and 3V3, so double-check that wire.
 and DIO0 on the bottom row.
 
 ![Wiring diagram: XIAO ESP32-S3 to Ra-02](https://raw.githubusercontent.com/ha-whit3y/jugbow-ha/main/docs/wiring-sx127x-ra02.png)
+
+**Built one before firmware 3.1.0?** MISO and MOSI used to be on D9 and D10.
+Either move those two wires to D4 and D5, or keep them and add
+`radio_miso_pin: GPIO8` and `radio_mosi_pin: GPIO9` to the `substitutions:`
+of your device YAML.
 
 Module notes:
 

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1360" height="1200" viewBox="0 0 680 600" role="img"><rect width="680" height="600" fill="#fff"/><style>text{font-family:"DM Sans"}.ts{font-size:12px;fill:#5f5e5a}.t{font-size:14px;fill:#2c2c2a}.th{font-size:14px;font-weight:500;fill:#2c2c2a}.box{fill:#f6f6f4;stroke:#b4b2a9}</style>
+<rect class="box" x="60" y="120" width="140" height="270" rx="10" stroke-width="0.5"/>
+<rect x="110" y="106" width="40" height="16" rx="4" fill="none" stroke="#5f5e5a" stroke-width="1"/>
+<g fill="#5f5e5a" opacity="0.45">
+<circle cx="200" cy="258" r="5"/><circle cx="200" cy="294" r="5"/><circle cx="60" cy="366" r="5"/>
+<circle cx="200" cy="150" r="5"/><circle cx="200" cy="366" r="5"/>
+</g>
+<text class="ts" x="72" y="154">D0</text><text class="ts" x="72" y="190">D1</text><text class="ts" x="72" y="226">D2</text><text class="ts" x="72" y="262">D3</text><text class="ts" x="72" y="298">D4</text><text class="ts" x="72" y="334">D5</text><text class="ts" x="72" y="370">D6</text>
+<text class="ts" x="188" y="154" text-anchor="end">5V</text><text class="ts" x="188" y="190" text-anchor="end">GND</text><text class="ts" x="188" y="226" text-anchor="end">3V3</text><text class="ts" x="188" y="262" text-anchor="end">D10</text><text class="ts" x="188" y="298" text-anchor="end">D9</text><text class="ts" x="188" y="334" text-anchor="end">D8</text><text class="ts" x="188" y="370" text-anchor="end">D7</text>
+<rect class="box" x="362" y="112" width="278" height="276" rx="8" stroke-width="0.5"/>
+<rect x="400" y="172" width="200" height="150" rx="6" fill="none" stroke="#5f5e5a" stroke-width="1"/>
+<text class="th" x="500" y="240" text-anchor="middle">Ra-02 (SX1278)</text>
+<text class="ts" x="500" y="260" text-anchor="middle">module face up</text>
+<rect x="404" y="294" width="22" height="22" rx="3" fill="none" stroke="#5f5e5a" stroke-width="1"/>
+<text class="ts" x="434" y="310">u.FL antenna</text>
+<g class="ts">
+<text class="ts" x="380" y="158" text-anchor="middle">GND</text><text class="ts" x="415" y="158" text-anchor="middle">NSS</text><text class="ts" x="450" y="158" text-anchor="middle">MOSI</text><text class="ts" x="485" y="158" text-anchor="middle">MISO</text><text class="ts" x="520" y="158" text-anchor="middle">SCK</text><text class="ts" x="555" y="158" text-anchor="middle">DIO5</text><text class="ts" x="590" y="158" text-anchor="middle">DIO4</text><text class="ts" x="625" y="158" text-anchor="middle">GND</text>
+<text class="ts" x="380" y="350" text-anchor="middle">GND</text><text class="ts" x="415" y="350" text-anchor="middle">GND</text><text class="ts" x="450" y="350" text-anchor="middle">3.3V</text><text class="ts" x="485" y="350" text-anchor="middle">RST</text><text class="ts" x="520" y="350" text-anchor="middle">DIO0</text><text class="ts" x="555" y="350" text-anchor="middle">DIO1</text><text class="ts" x="590" y="350" text-anchor="middle">DIO2</text><text class="ts" x="625" y="350" text-anchor="middle">DIO3</text>
+</g>
+<g fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+<path d="M200 330 H250 V70 H520 V132" stroke="#639922"/>
+<path d="M60 294 H47 V414 H265 V82 H485 V132" stroke="#1D9E75"/>
+<path d="M60 330 H54 V402 H280 V94 H450 V132" stroke="#378ADD"/>
+<path d="M60 186 H52 V50 H415 V132" stroke="#7F77DD"/>
+<path d="M200 186 H325 V410 H380 V368" stroke="#878787"/>
+<path d="M200 222 H310 V420 H450 V368" stroke="#E24B4A"/>
+<path d="M60 222 H39 V430 H485 V368" stroke="#D4537E"/>
+<path d="M60 150 H29 V440 H520 V368" stroke="#EF9F27"/>
+<path d="M60 258 H20 V450 H590 V368" stroke="#B3B3B3" stroke-dasharray="7 5"/>
+</g>
+<g fill="#5f5e5a" opacity="0.35">
+<circle cx="380" cy="130" r="6"/><circle cx="555" cy="130" r="6"/><circle cx="590" cy="130" r="6"/><circle cx="625" cy="130" r="6"/>
+<circle cx="415" cy="370" r="6"/><circle cx="555" cy="370" r="6"/><circle cx="625" cy="370" r="6"/>
+</g>
+<circle cx="415" cy="130" r="8" fill="#7F77DD"/><circle cx="450" cy="130" r="8" fill="#378ADD"/><circle cx="485" cy="130" r="8" fill="#1D9E75"/><circle cx="520" cy="130" r="8" fill="#639922"/>
+<rect x="372" y="362" width="16" height="16" fill="#878787"/><circle cx="450" cy="370" r="8" fill="#E24B4A"/><circle cx="485" cy="370" r="8" fill="#D4537E"/><circle cx="520" cy="370" r="8" fill="#EF9F27"/><circle cx="590" cy="370" r="8" fill="#B3B3B3"/>
+<text class="th" text-anchor="middle" transform="translate(126 255) rotate(-90)">XIAO ESP32-S3</text>
+<text class="ts" text-anchor="middle" transform="translate(143 255) rotate(-90)">top view, USB-C up</text>
+<g stroke-width="4" stroke-linecap="round">
+<line x1="60" y1="486" x2="84" y2="486" stroke="#878787"/>
+<line x1="60" y1="510" x2="84" y2="510" stroke="#E24B4A"/>
+<line x1="60" y1="534" x2="84" y2="534" stroke="#7F77DD"/>
+<line x1="60" y1="558" x2="84" y2="558" stroke="#EF9F27"/>
+<line x1="60" y1="582" x2="84" y2="582" stroke="#D4537E"/>
+<line x1="360" y1="486" x2="384" y2="486" stroke="#639922"/>
+<line x1="360" y1="510" x2="384" y2="510" stroke="#378ADD"/>
+<line x1="360" y1="534" x2="384" y2="534" stroke="#1D9E75"/>
+<line x1="360" y1="558" x2="384" y2="558" stroke="#B3B3B3" stroke-dasharray="6 4"/>
+</g>
+<text class="t" x="94" y="490">GND → GND (bottom row)</text>
+<text class="t" x="94" y="514">3V3 → 3.3V (3.3 V only)</text>
+<text class="t" x="94" y="538">D1 → NSS</text>
+<text class="t" x="94" y="562">D0 → DIO0</text>
+<text class="t" x="94" y="586">D2 → RST</text>
+<text class="t" x="394" y="490">D8 → SCK</text>
+<text class="t" x="394" y="514">D5 → MOSI</text>
+<text class="t" x="394" y="538">D4 → MISO</text>
+<text class="t" x="394" y="562">D3 → DIO2 (optional)</text>
+</svg>

@@ -1,5 +1,13 @@
 # Changelog
 
+## Firmware 3.1.0 — 2026-12-29 (branch `multi-radio`, not released)
+- **Pin change, both radios: MISO is now D4 (GPIO5) and MOSI is D5 (GPIO6)**,
+  instead of D9 / D10. On one board those two pins never responded, with
+  every wire good; the cause isn't known. An existing build must move the two
+  wires, or set the old pins in its device YAML (see the README).
+- Wiring diagrams redrawn for the new pins.
+- The SX127x package is tested with a Ra-02 and a real collar.
+
 ## Firmware 3.0.4 — 2026-12-29 (branch `multi-radio`, not released)
 - **Wire test** sensor: while the radio doesn't answer, shows live which header
   pins are low, so touching GND to a pad on the radio module shows which XIAO
