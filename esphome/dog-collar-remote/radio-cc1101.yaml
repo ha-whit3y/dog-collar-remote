@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/radio-cc1101.yaml — jugbow-ha firmware v3.1.0
+#  esphome/dog-collar-remote/radio-cc1101.yaml — dog-collar-remote firmware v3.2.0
 #  Radio package: Texas Instruments CC1101, 433 MHz (e.g. Ebyte E07-M1101D).
 #  Tested with the collars (Dec 2026): 5 of 5 beeps after the frequency trim.
 #
@@ -103,7 +103,7 @@ script:
     max_runs: 3
     then:
       - lambda: |-
-          // ===== BEGIN JUGBOW CC1101 FRAME ==================================
+          // ===== BEGIN COLLAR CC1101 FRAME ==================================
           // The bytes the CC1101 sends AFTER its own 24-byte preamble and 2
           // "sync" bytes (both 0xAA while transmitting, see the radio notes):
           //   106 x 0xAA  rest of the 1056-bit 1010... wake-up preamble
@@ -118,7 +118,7 @@ script:
             for (int i = 0; i < 10; i++) out[n++] = pkt10[i];
             return n;
           };
-          // ===== END JUGBOW CC1101 FRAME ====================================
+          // ===== END COLLAR CC1101 FRAME ====================================
 
           // ---- Long-packet transmit ------------------------------------------
           // ESPHome's cc1101.send_packet stops at 64 bytes (one FIFO's worth).
@@ -240,7 +240,7 @@ script:
           float khz = ${rf_frequency_khz} + id(rf_trim).state;   // kHz
           id(radio).set_frequency(khz * 1000.0f);                // Hz
           id(radio).begin_rx();                                  // learn mode
-          ESP_LOGI("jugbow", "CC1101 at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);
+          ESP_LOGI("collar", "CC1101 at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);
 
   # ---------------------------------------------------------------------------
   #  radio_self_test: checks the CC1101 one step at a time. Sends nothing.

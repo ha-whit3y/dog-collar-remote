@@ -1,4 +1,4 @@
-"""Test fixtures: fake ESPHome transmitters for the jugbow integration.
+"""Test fixtures: fake ESPHome transmitters for the Dog Collar Remote integration.
 
 The real firmware is replaced by service handlers registered as
 esphome.<node>_send / _release / _stop, which just record what they were
@@ -17,7 +17,7 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 @pytest.fixture(autouse=True)
 def auto_enable_custom_integrations(enable_custom_integrations):
-    """Let HA load custom_components/jugbow in every test."""
+    """Let HA load custom_components/dog_collar_remote in every test."""
     yield
 
 
@@ -60,20 +60,20 @@ def fake_esphome_entry(hass: HomeAssistant, title: str, device_name: str, mac: s
 
 @pytest.fixture
 def fw_calls(hass: HomeAssistant) -> list[tuple[str, dict]]:
-    """Fake firmware of the first transmitter (jugbow-transmitter)."""
-    return fake_firmware(hass, "jugbow_transmitter")
+    """Fake firmware of the first transmitter (collar-transmitter)."""
+    return fake_firmware(hass, "collar_transmitter")
 
 
 @pytest.fixture
 def fw_calls2(hass: HomeAssistant) -> list[tuple[str, dict]]:
-    """Fake firmware of a second transmitter (jugbow-kitchen)."""
-    return fake_firmware(hass, "jugbow_kitchen")
+    """Fake firmware of a second transmitter (collar-kitchen)."""
+    return fake_firmware(hass, "collar_kitchen")
 
 
 @pytest.fixture
 def esphome_entry(hass: HomeAssistant):
     """The first transmitter's ESPHome entry."""
-    entry = fake_esphome_entry(hass, "Jugbow Transmitter", "jugbow-transmitter", "AA:BB:CC:DD:EE:FF")
+    entry = fake_esphome_entry(hass, "Collar Transmitter", "collar-transmitter", "AA:BB:CC:DD:EE:FF")
     yield entry
     # Mark it unloaded again so teardown doesn't try to unload the (not
     # installed) real ESPHome integration.
@@ -83,6 +83,6 @@ def esphome_entry(hass: HomeAssistant):
 @pytest.fixture
 def esphome_entry2(hass: HomeAssistant):
     """A second transmitter's ESPHome entry."""
-    entry = fake_esphome_entry(hass, "Jugbow Kitchen", "jugbow-kitchen", "11:22:33:44:55:66")
+    entry = fake_esphome_entry(hass, "Collar Kitchen", "collar-kitchen", "11:22:33:44:55:66")
     yield entry
     entry.mock_state(hass, ConfigEntryState.NOT_LOADED)

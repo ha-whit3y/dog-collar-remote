@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.0.0 — 2026-12-30
+
+**The project is now called Dog Collar Remote** (it was Jugbow Dog Collar
+Remote). The same collars are sold under several brand names, and support for
+other models is planned.
+
+**Breaking:** the integration's internal name changed from `jugbow` to
+`dog_collar_remote`. Add the new integration after updating: it moves your
+transmitters, collars and safety limits over and removes the old entry. See
+"Upgrading" in the README for automations and ESPHome files.
+
+- Actions: `dog_collar_remote.press`, `.release`, `.stop`. Event:
+  `dog_collar_remote_sent`.
+- Card: `custom:dog-collar-remote-card`. The old type still works.
+- Firmware 3.2.0: only the names changed. The package files moved to
+  `esphome/dog-collar-remote/`.
+- Wiring diagrams redrawn, with the boards turned so the wires are easier to follow.
+- No longer uses a device lookup that Home Assistant has deprecated.
+
 ## Integration 2.3.1 — 2026-12-30
 - The card's **Send through** menu is always shown, also with one transmitter
   (`show_transmitter: false` hides it).

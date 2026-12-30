@@ -1,6 +1,6 @@
 """The hub: everything that talks to the ESPHome firmware.
 
-One Hub exists for the integration's config entry ("Jugbow Dog Collar
+One Hub exists for the integration's config entry ("Dog Collar
 Remote"). Since 2.3 it holds ANY NUMBER OF TRANSMITTERS and ANY NUMBER OF
 COLLARS, both as sub-entries, and any transmitter can send to any collar
 (e.g. use the transmitter in the room the dog is in). The Hub:
@@ -139,7 +139,7 @@ def collar_from_subentry(subentry_id: str, title: str, data: dict[str, Any]) -> 
 # =============================================================================
 @dataclass
 class Transmitter:
-    """One ESP32 + radio running the jugbow firmware, built from its sub-entry."""
+    """One ESP32 + radio running the Dog Collar Remote firmware, built from its sub-entry."""
 
     subentry_id: str
     name: str
@@ -149,6 +149,7 @@ class Transmitter:
     heard_entity: str | None = None   # "Heard packet" (learn-mode feed)
     radio_entity: str | None = None   # "Radio" (firmware 3.0+: the chip name)
     radio_chip: str | None = None     # e.g. "SX127x", once the firmware reports it
+    device_id: str | None = None      # its device in HA (set by __init__.py)
     online: bool = False              # its firmware entities are available
     unsubs: list[Callable[[], None]] = field(default_factory=list)
 
@@ -225,7 +226,7 @@ class Hub:
 
         if tx.heard_entity is None:
             _LOGGER.info(
-                "Learn mode is off for %s: no '%s' sensor (needs jugbow firmware 2.0+)",
+                "Learn mode is off for %s: no '%s' sensor (needs Dog Collar Remote firmware 2.0+)",
                 tx.name, HEARD_SENSOR_NAME,
             )
         else:
@@ -254,9 +255,7 @@ class Hub:
             chip = radio.state if radio else ""
             if chip and chip not in ("unknown", "unavailable"):
                 tx.radio_chip = chip
-                device = dr.async_get(self.hass).async_get_device(
-                    identifiers={(DOMAIN, tx.subentry_id)}
-                )
+                device = dr.async_get(self.hass).async_get(tx.device_id) if tx.device_id else None
                 model = f"ESP32 + {chip} transmitter"
                 if device and device.model != model:
                     dr.async_get(self.hass).async_update_device(device.id, model=model)
@@ -294,7 +293,7 @@ class Hub:
             # still runs old (pre-2.0) firmware without these actions.
             raise HomeAssistantError(
                 f"{tx.name} isn't reachable (no esphome.{service} action). "
-                "Check that it is online and running jugbow firmware 2.0 or newer."
+                "Check that it is online and running Dog Collar Remote firmware 2.0 or newer."
             )
         await self.hass.services.async_call("esphome", service, data, blocking=True)
 

@@ -3,8 +3,8 @@
     "flow_title": "{name}",
     "step": {
       "user": {
-        "title": "Set up Jugbow Dog Collar Remote",
-        "description": "Pick the ESPHome device that is your first transmitter (an ESP32 with a CC1101 or Ra-02 radio running the jugbow firmware). Afterwards, on this integration's page, you can add more transmitters and your collars (Auto-add from remote, or Add collar). Any transmitter can send to any collar.",
+        "title": "Set up Dog Collar Remote",
+        "description": "Pick the ESPHome device that is your first transmitter (an ESP32 with a CC1101 or Ra-02 radio running the Dog Collar Remote firmware). Afterwards, on this integration's page, you can add more transmitters and your collars (Auto-add from remote, or Add collar). Any transmitter can send to any collar.",
         "data": {
           "esphome_entry_id": "Transmitter"
         }
@@ -22,14 +22,18 @@
           "max_shock": "No shock above this level is ever sent to this collar.",
           "max_hold": "A held button stops repeating after this long. 0 = no repeating."
         }
+      },
+      "move_over": {
+        "title": "Move your setup over",
+        "description": "This integration used to be called Jugbow Dog Collar Remote. Your existing setup will be moved to the new one:\n\n- Transmitters: {transmitters}\n- Collars: {collars}\n\nNames, channels and safety limits stay the same. The old entry is then removed. Automations that use jugbow actions need the new name, e.g. dog_collar_remote.press."
       }
     },
     "abort": {
       "already_configured": "That is already set up.",
       "no_esphome_devices": "No ESPHome devices are set up yet. Add the transmitter in the ESPHome integration first.",
       "transmitter_gone": "The transmitter that heard this collar was removed.",
-      "collar_added": "{name} was added. It's on the Jugbow Dog Collar Remote integration page.",
-      "single_instance_allowed": "Jugbow Dog Collar Remote is already set up. To add another transmitter, open its integration page and select Add transmitter."
+      "collar_added": "{name} was added. It's on the Dog Collar Remote integration page.",
+      "single_instance_allowed": "Dog Collar Remote is already set up. To add another transmitter, open its integration page and select Add transmitter."
     }
   },
   "config_subentries": {
@@ -41,7 +45,7 @@
       "step": {
         "user": {
           "title": "Add a transmitter",
-          "description": "Pick another ESPHome device running the jugbow firmware. Every transmitter can send to every collar; the dashboard card lets you choose which one sends.",
+          "description": "Pick another ESPHome device running the Dog Collar Remote firmware. Every transmitter can send to every collar; the dashboard card lets you choose which one sends.",
           "data": {
             "esphome_entry_id": "Transmitter"
           }
@@ -129,7 +133,7 @@
       },
       "abort": {
         "not_loaded": "The integration isn't running. Check your transmitters' ESPHome devices are online, then try again.",
-        "cannot_hear": "None of your transmitters has a \"Heard packet\" sensor, so they can't listen. Flash the jugbow firmware from this repository, then try again.",
+        "cannot_hear": "None of your transmitters has a \"Heard packet\" sensor, so they can't listen. Flash the Dog Collar Remote firmware from this repository, then try again.",
         "already_learned": "Remote {remote_id} channel {channel} is already set up as {name}.",
         "collar_added": "{name} was added. It's on this page."
       }

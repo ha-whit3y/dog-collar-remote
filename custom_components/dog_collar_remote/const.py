@@ -1,4 +1,4 @@
-"""Constants for the Jugbow Dog Collar Remote integration.
+"""Constants for the Dog Collar Remote integration.
 
 Everything that more than one file needs lives here, so a value (a command
 byte, a limit, a config key) is only ever written down once.
@@ -11,16 +11,16 @@ from typing import Final
 # -----------------------------------------------------------------------------
 #  Identity
 # -----------------------------------------------------------------------------
-DOMAIN: Final = "jugbow"            # folder name, service prefix, entity platform
-VERSION: Final = "2.3.1"            # keep in step with manifest.json
+DOMAIN: Final = "dog_collar_remote" # folder name, service prefix, entity platform
+VERSION: Final = "3.0.0"            # keep in step with manifest.json
 
-# Since 2.3 the integration has ONE config entry ("Jugbow Dog Collar Remote")
+# The integration has ONE config entry ("Dog Collar Remote")
 # holding two kinds of sub-entry: transmitters and collars. Any transmitter
 # can send to any collar.
 SUBENTRY_TRANSMITTER: Final = "transmitter"
 SUBENTRY_COLLAR: Final = "collar"
 # Title of the one config entry.
-ENTRY_TITLE: Final = "Jugbow Dog Collar Remote"
+ENTRY_TITLE: Final = "Dog Collar Remote"
 # A second sub-entry type, only so the integration page gets a
 # "Auto-add from remote" button next to "Add collar". Its flow never creates a
 # "learn" sub-entry: it adds a normal collar sub-entry and finishes.
@@ -32,7 +32,7 @@ LEARN_TIMEOUT: Final = 60
 #  Transmitter (sub-entry) data keys
 # -----------------------------------------------------------------------------
 # The ESPHome node name of the transmitter, with "-" turned into "_", e.g.
-# "jugbow_transmitter". HA registers the firmware's API actions as
+# "collar_transmitter". HA registers the firmware's API actions as
 # esphome.<node>_<action>, so this is all we need to talk to it.
 CONF_NODE: Final = "esphome_node"
 # Config entry ID of the transmitter in the ESPHome integration. Used to find
@@ -78,7 +78,7 @@ LEVEL_MAX: Final = {MODE_BEEP: 8, MODE_VIBRATE: 16, MODE_SHOCK: 99}
 HOLD_LIMIT_CEILING: Final = 30.0
 
 # -----------------------------------------------------------------------------
-#  Services this integration registers (jugbow.<name>)
+#  Services this integration registers (dog_collar_remote.<name>)
 # -----------------------------------------------------------------------------
 SERVICE_PRESS: Final = "press"      # button down: send now, keep repeating if held
 SERVICE_RELEASE: Final = "release"  # button up: stop repeating

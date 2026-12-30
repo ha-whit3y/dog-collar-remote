@@ -57,7 +57,7 @@ jobs:
       - uses: actions/cache@v4             # PlatformIO toolchains: ~5 min saved per run
         with:
           path: ~/.platformio
-          key: platformio-${{ runner.os }}-${{ hashFiles('esphome/jugbow/*.yaml') }}
+          key: platformio-${{ runner.os }}-${{ hashFiles('esphome/dog-collar-remote/*.yaml') }}
           restore-keys: platformio-${{ runner.os }}-
       - run: pip install esphome           # latest, so the daily run catches ESPHome changes
       - run: python3 esphome/test/make_builds.py

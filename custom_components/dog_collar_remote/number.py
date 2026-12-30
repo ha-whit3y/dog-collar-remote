@@ -12,7 +12,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import JugbowConfigEntry
+from . import DogCollarRemoteConfigEntry
 from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE, MODES, SIGNAL_COLLAR_UPDATED
 from .entity import CollarEntity
 from .hub import Collar, Hub
@@ -20,7 +20,7 @@ from .hub import Collar, Hub
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: JugbowConfigEntry,
+    entry: DogCollarRemoteConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Three dials per collar, each tied to that collar's sub-entry."""

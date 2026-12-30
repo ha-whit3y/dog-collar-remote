@@ -1,10 +1,10 @@
 /*
- * jugbow-remote-card.js — the "Trainer remote" dashboard card for Jugbow Dog Collar Remote
+ * dog-collar-remote-card.js — the "Trainer remote" dashboard card for Dog Collar Remote
  * ------------------------------------------------------------------------------
- * Served by the jugbow integration itself (see __init__.py), so after
+ * Served by the Dog Collar Remote integration itself (see __init__.py), so after
  * installing the integration you only add this to a dashboard:
  *
- *     type: custom:jugbow-remote-card
+ *     type: custom:dog-collar-remote-card
  *     # optional:
  *     title: Trainer remote      # header text
  *     collar: Rex                # collar selected when the card first loads
@@ -26,21 +26,21 @@
  *   - a STOP button, and the last command sent
  *
  * Where the data comes from: every collar has a "Last command" sensor whose
- * attributes carry everything needed (jugbow_collar: true, name, remote ID,
+ * attributes carry everything needed (dog_collar: true, name, remote ID,
  * channel, limits, levels, the level dials' entity IDs and the device ID).
  * The card finds collars by that marker, so it needs no configuration.
  * Transmitters are found the same way: each has a "Status" sensor with
- * jugbow_transmitter: true, its name, radio chip and device ID.
+ * collar_transmitter: true, its name, radio chip and device ID.
  *
  * Talking back: dials -> number.set_value on the collar's level entity;
- * buttons -> jugbow.press (hold: true) on pointer DOWN and jugbow.release on
- * pointer UP; STOP -> jugbow.stop. Each call carries the chosen transmitter's
+ * buttons -> dog_collar_remote.press (hold: true) on pointer DOWN and dog_collar_remote.release on
+ * pointer UP; STOP -> dog_collar_remote.stop. Each call carries the chosen transmitter's
  * device ID as `transmitter`. All safety limits are checked server-side.
  *
  * No build step and no external libraries: plain Web Components.
  */
 
-const CARD_VERSION = "2.3.1";
+const CARD_VERSION = "3.0.0";
 
 // The three commands, in display order, with their look.
 const MODES = [
@@ -65,9 +65,9 @@ const ICONS = {
 };
 
 // localStorage key for "which collar was selected last" (per browser).
-const LS_KEY = "jugbow-remote-card:selected";
+const LS_KEY = "dog-collar-remote-card:selected";
 // ...and "which transmitter was selected last".
-const LS_TX_KEY = "jugbow-remote-card:transmitter";
+const LS_TX_KEY = "dog-collar-remote-card:transmitter";
 
 function lsGet(key) {
   try {
@@ -84,7 +84,7 @@ function lsSet(key, value) {
   }
 }
 
-class JugbowRemoteCard extends HTMLElement {
+class DogCollarRemoteCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
@@ -124,7 +124,7 @@ class JugbowRemoteCard extends HTMLElement {
   _collars() {
     if (!this._hass) return [];
     return Object.values(this._hass.states)
-      .filter((s) => s.attributes && s.attributes.jugbow_collar === true && s.attributes.device_id)
+      .filter((s) => s.attributes && s.attributes.dog_collar === true && s.attributes.device_id)
       .map((s) => ({ ...s.attributes, last_sent: s.state, entity_id: s.entity_id }))
       .sort((a, b) => String(a.collar_name).localeCompare(String(b.collar_name)));
   }
@@ -133,7 +133,7 @@ class JugbowRemoteCard extends HTMLElement {
   _transmitters() {
     if (!this._hass) return [];
     return Object.values(this._hass.states)
-      .filter((s) => s.attributes && s.attributes.jugbow_transmitter === true && s.attributes.device_id)
+      .filter((s) => s.attributes && s.attributes.collar_transmitter === true && s.attributes.device_id)
       .map((s) => ({ ...s.attributes, online: s.state === "online", entity_id: s.entity_id }))
       .sort((a, b) => String(a.transmitter_name).localeCompare(String(b.transmitter_name)));
   }
@@ -215,7 +215,7 @@ class JugbowRemoteCard extends HTMLElement {
         el(
           "p",
           "empty",
-          "No collars yet. Add one on Settings → Devices & services → Jugbow Dog Collar Remote, " +
+          "No collars yet. Add one on Settings → Devices & services → Dog Collar Remote, " +
             "or press its remote near the transmitter."
         )
       );
@@ -543,8 +543,8 @@ class JugbowRemoteCard extends HTMLElement {
 
   /**
    * Press-and-hold like the real remote:
-   *   pointer DOWN  -> jugbow.press(hold: true)  (sends now, then repeats)
-   *   pointer UP / leaves / cancelled -> jugbow.release
+   *   pointer DOWN  -> dog_collar_remote.press(hold: true)  (sends now, then repeats)
+   *   pointer UP / leaves / cancelled -> dog_collar_remote.release
    * A quick tap is DOWN+UP before the first repeat = exactly one packet.
    * Keyboard: Space/Enter down/up does the same.
    */
@@ -593,11 +593,11 @@ class JugbowRemoteCard extends HTMLElement {
     const data = { collar: held.deviceId };
     if (held.txId) data.transmitter = held.txId;
     this._hass
-      .callService("jugbow", "release", data)
+      .callService("dog_collar_remote", "release", data)
       .catch((e) => this._showError(e));
   }
 
-  /** Call jugbow.<service> for the selected collar, through the selected transmitter. */
+  /** Call dog_collar_remote.<service> for the selected collar, through the selected transmitter. */
   _call(service, data) {
     const cur = this._current(this._collars());
     if (!cur) return;
@@ -605,7 +605,7 @@ class JugbowRemoteCard extends HTMLElement {
     const payload = { collar: cur.device_id, ...data };
     if (tx) payload.transmitter = tx.device_id;
     this._hass
-      .callService("jugbow", service, payload)
+      .callService("dog_collar_remote", service, payload)
       .catch((e) => this._showError(e));
   }
 
@@ -739,14 +739,18 @@ const STYLE = `
   @media (prefers-reduced-motion: reduce) { .big, .picker-chev { transition: none; } }
 `;
 
-customElements.define("jugbow-remote-card", JugbowRemoteCard);
+customElements.define("dog-collar-remote-card", DogCollarRemoteCard);
+// The card's name before 3.0, so dashboards that still use it keep working.
+if (!customElements.get("jugbow-remote-card")) {
+  customElements.define("jugbow-remote-card", class extends DogCollarRemoteCard {});
+}
 
 // Show it in the dashboard's "Add card" picker.
 window.customCards = window.customCards || [];
 window.customCards.push({
-  type: "jugbow-remote-card",
-  name: "Jugbow trainer remote",
-  description: "Remote-style control for Jugbow collars: pick a collar (and transmitter), set levels, press or hold.",
+  type: "dog-collar-remote-card",
+  name: "Dog Collar Remote",
+  description: "Remote-style control for dog training collars: pick a collar (and transmitter), set levels, press or hold.",
 });
 
-console.info(`%c JUGBOW-REMOTE-CARD %c v${CARD_VERSION} `, "background:#14B8A6;color:#04201D", "");
+console.info(`%c DOG-COLLAR-REMOTE-CARD %c v${CARD_VERSION} `, "background:#14B8A6;color:#04201D", "");

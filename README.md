@@ -1,28 +1,37 @@
-<img src="https://raw.githubusercontent.com/ha-whit3y/jugbow-ha/main/custom_components/jugbow/brand/logo.png" alt="Dog Collar Remote" width="360">
+<img src="https://raw.githubusercontent.com/ha-whit3y/dog-collar-remote/main/custom_components/dog_collar_remote/brand/logo.png" alt="Dog Collar Remote" width="360">
 
-# Jugbow Dog Collar Remote for Home Assistant
+# Dog Collar Remote for Home Assistant
 
-Control **Jugbow DT-612** dog-training collars (beep, vibrate, shock) from
-Home Assistant, through a small DIY 433 MHz transmitter: a Seeed XIAO
-ESP32-S3 plus a 433 MHz radio module, running ESPHome. Four radio chips are
-supported: the CC1101 and the SX1276/77/78 (e.g. Ai-Thinker Ra-02).
+Control dog-training collars (beep, vibrate, shock) from Home Assistant,
+through a small DIY 433 MHz transmitter: a Seeed XIAO ESP32-S3 plus a 433 MHz
+radio module, running ESPHome. Four radio chips are supported: the CC1101 and
+the SX1276/77/78 (e.g. Ai-Thinker Ra-02).
+
+### Supported collars
+
+| Collar | Functions | Status |
+|---|---|---|
+| Jugbow DT-612 (2-channel remote) | Beep, vibrate, shock | Tested |
+
+These collars are often sold under several brand names. Only models that were
+tested with a real collar are listed. More are planned.
 
 This repository has three parts:
 
 | Part | Folder | What it is |
 |---|---|---|
-| Integration | `custom_components/jugbow/` | One integration entry holding your **transmitters** and **collars**; any transmitter can send to any collar, and each collar has its own safety limits |
-| Card | `custom_components/jugbow/frontend/` | A remote-style dashboard card, installed automatically with the integration |
+| Integration | `custom_components/dog_collar_remote/` | One integration entry holding your **transmitters** and **collars**; any transmitter can send to any collar, and each collar has its own safety limits |
+| Card | `custom_components/dog_collar_remote/frontend/` | A remote-style dashboard card, installed automatically with the integration |
 | Firmware | `esphome/` | The ESPHome configuration for a transmitter: a shared core plus one package per radio chip |
 | Hardware | `docs/` | Wiring diagrams for a transmitter ([below](#hardware)) |
 
 ## How it works
 
 ```
- Dashboard card ──► jugbow.press / release / stop ──► integration (limits) ──►
+ Dashboard card ──► dog_collar_remote.press / release / stop ──► integration (limits) ──►
  ESPHome API action ──► ESP32-S3 + radio ──► 433.62 MHz ──► collar
 
- Jugbow remote pressed nearby ──► "Heard packet" ──► "New collar found" in HA
+ Collar remote pressed nearby ──► "Heard packet" ──► "New collar found" in HA
 ```
 
 * **Transmitters**: each one is an ESPHome device with a radio (CC1101 or
@@ -85,12 +94,12 @@ right next to GND and 3V3, so double-check that wire.
 
 **CC1101 (Ebyte E07-M1101D)**: the header is two rows of four.
 
-![Wiring diagram: XIAO ESP32-S3 to CC1101](https://raw.githubusercontent.com/ha-whit3y/jugbow-ha/main/docs/wiring.png)
+![Wiring diagram: XIAO ESP32-S3 to CC1101](https://raw.githubusercontent.com/ha-whit3y/dog-collar-remote/main/docs/wiring.png)
 
 **SX127x (Ra-02 on its blue breakout board)**: SPI on the top row; power, RST
 and DIO0 on the bottom row.
 
-![Wiring diagram: XIAO ESP32-S3 to Ra-02](https://raw.githubusercontent.com/ha-whit3y/jugbow-ha/main/docs/wiring-sx127x-ra02.png)
+![Wiring diagram: XIAO ESP32-S3 to Ra-02](https://raw.githubusercontent.com/ha-whit3y/dog-collar-remote/main/docs/wiring-sx127x-ra02.png)
 
 **Built one before firmware 3.1.0?** MISO and MOSI used to be on D9 and D10.
 Either move those two wires to D4 and D5, or keep them and add
@@ -128,13 +137,13 @@ Module notes:
 
 ### 1. Firmware (ESPHome)
 
-1. In the ESPHome Device Builder, create a device named `jugbow-transmitter`
+1. In the ESPHome Device Builder, create a device named `collar-transmitter`
    for a Seeed XIAO ESP32-S3, then replace its YAML with
-   [`esphome/jugbow-transmitter.yaml`](esphome/jugbow-transmitter.yaml).
+   [`esphome/collar-transmitter.yaml`](esphome/collar-transmitter.yaml).
 2. **Pick your radio** on the marked line in its `packages:` block:
    `radio-cc1101` or `radio-sx127x`.
    That file pulls the firmware from this repository (the shared
-   `esphome/jugbow/core.yaml` plus your radio's package), so a fix here
+   `esphome/dog-collar-remote/core.yaml` plus your radio's package), so a fix here
    reaches your board the next time you install. Set `ref:` to a release tag
    to stay on one version.
 3. Make sure your ESPHome `secrets.yaml` has `wifi_ssid`, `wifi_password`,
@@ -142,15 +151,15 @@ Module notes:
    `ap_password`.
 4. Install it (the first time over USB), and add the device to Home
    Assistant (ESPHome integration).
-5. The protocol is described at the top of `esphome/jugbow/core.yaml`;
+5. The protocol is described at the top of `esphome/dog-collar-remote/core.yaml`;
    wiring is [above](#hardware).
 
 ### 2. Integration + card (HACS)
 
 1. **Settings → Marketplace** (HACS on older Home Assistant) → ⋮ →
    **Custom repositories** → add this repository's URL, type **Integration**.
-2. Install **Jugbow Dog Collar Remote**, then restart Home Assistant.
-3. **Settings → Devices & services → Add integration → Jugbow Dog Collar Remote**, and
+2. Install **Dog Collar Remote**, then restart Home Assistant.
+3. **Settings → Devices & services → Add integration → Dog Collar Remote**, and
    pick your (first) transmitter.
 4. More transmitters: on the integration page select **Add transmitter**.
 5. Add collars: on the integration page select **Auto-add from remote** and
@@ -162,7 +171,7 @@ Module notes:
 Add a card to a dashboard:
 
 ```yaml
-type: custom:jugbow-remote-card
+type: custom:dog-collar-remote-card
 # optional
 title: Trainer remote
 collar: Rex          # collar shown first (the card remembers your last pick)
@@ -199,24 +208,37 @@ dashboard can raise them.
 
 | Service | Fields | |
 |---|---|---|
-| `jugbow.press` | `collar` (device), `mode` (beep/vibrate/shock), `level` (optional), `hold`, `transmitter` (optional device) | Send now; with `hold: true` keep repeating until `jugbow.release` |
-| `jugbow.release` | `collar`, `transmitter` (optional) | Stop repeating |
-| `jugbow.stop` | `collar`, `transmitter` (optional) | Interrupt the collar |
+| `dog_collar_remote.press` | `collar` (device), `mode` (beep/vibrate/shock), `level` (optional), `hold`, `transmitter` (optional device) | Send now; with `hold: true` keep repeating until `dog_collar_remote.release` |
+| `dog_collar_remote.release` | `collar`, `transmitter` (optional) | Stop repeating |
+| `dog_collar_remote.stop` | `collar`, `transmitter` (optional) | Interrupt the collar |
 
 Which transmitter sends when you leave `transmitter` out: **press** uses the
 first transmitter by name; **release** goes to the one this collar was last
 sent through (the one repeating); **stop** sends its Beep 1 through that same
 one and releases every other transmitter, so nothing keeps repeating anywhere.
 
-An event `jugbow_sent` is fired for every command sent (with the
+An event `dog_collar_remote_sent` is fired for every command sent (with the
 transmitter's name).
 
-### Upgrading from 2.2 or earlier
+### Upgrading from "Jugbow Dog Collar Remote" (2.3.1 and earlier)
 
-Before 2.3, each transmitter was its own integration entry. On the first
-start after updating, the entry is converted in place: its transmitter becomes
-the first transmitter sub-entry, and the collars stay exactly as they were
-(same devices, entity IDs and dashboard).
+The project was renamed in 3.0. Home Assistant can't rename an integration, so
+3.0 installs as a new one and moves your setup over:
+
+1. Make a Home Assistant backup.
+2. Update in HACS and restart Home Assistant.
+3. **Settings → Devices & services → Add integration → Dog Collar Remote.** It
+   finds your old setup and offers to move it: transmitters, collars, names and
+   safety limits. The old entry is removed.
+4. In automations and scripts, change `jugbow.press`, `jugbow.release` and
+   `jugbow.stop` to `dog_collar_remote.…`, and the event `jugbow_sent` to
+   `dog_collar_remote_sent`. Device IDs change too, so pick the collar again.
+5. Dashboard cards keep working, but pick the collar again if the card had one
+   set. The new type is `custom:dog-collar-remote-card`.
+6. In each transmitter's ESPHome YAML, change the package `url` to
+   `https://github.com/ha-whit3y/dog-collar-remote` and the file paths from
+   `esphome/jugbow/` to `esphome/dog-collar-remote/`, then install.
+7. If a `custom_components/jugbow` folder is left over, delete it.
 
 ## Tests
 

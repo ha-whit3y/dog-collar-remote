@@ -1,16 +1,19 @@
 """Config flows: the integration, transmitters, collars, and discovered collars.
 
-Since 2.3 there is ONE config entry ("Jugbow Dog Collar Remote"). Transmitters
+There is ONE config entry ("Dog Collar Remote"). Transmitters
 and collars are both sub-entries of it, and any transmitter can send to any
 collar. Ways in:
 
-1. "Add integration → Jugbow Dog Collar Remote" (async_step_user)
+1. "Add integration → Dog Collar Remote" (async_step_user)
    Pick the ESPHome device that is your first transmitter. That makes the
    config entry, with that transmitter as its first sub-entry. Running it
    again just says it's already set up (use "Add transmitter" instead).
 
+   If the old "jugbow" integration is set up, it offers to move its
+   transmitters and collars over instead (async_step_move_over, legacy.py).
+
 2. On the integration page, "Add transmitter" (TransmitterSubentryFlow)
-   Pick another ESPHome device running the jugbow firmware.
+   Pick another ESPHome device running the Dog Collar Remote firmware.
 
 3. On the integration page, "Add collar" (CollarSubentryFlow)
    Type a name, the remote ID and channel, and the safety limits.
@@ -74,6 +77,7 @@ from .const import (
     SUBENTRY_LEARN,
     SUBENTRY_TRANSMITTER,
 )
+from .legacy import async_remove_legacy, legacy_subentries
 
 # ESPHome stores the device's node name under this key in its config entry.
 _ESPHOME_DEVICE_NAME = "device_name"
@@ -84,9 +88,9 @@ _ESPHOME_DEVICE_NAME = "device_name"
 # =============================================================================
 @callback
 def esphome_candidates(hass: HomeAssistant) -> dict[str, tuple[str, str, bool]]:
-    """Every loaded ESPHome device that isn't a jugbow transmitter yet.
+    """Every loaded ESPHome device that isn't a transmitter yet.
 
-    entry_id -> (title, node name with "_", firmware has the jugbow send action)
+    entry_id -> (title, node name with "_", firmware has our send action)
     """
     used = {
         sub.data.get(CONF_ESPHOME_ENTRY)
@@ -108,18 +112,18 @@ def esphome_candidates(hass: HomeAssistant) -> dict[str, tuple[str, str, bool]]:
 def esphome_picker_schema(candidates: dict[str, tuple[str, str, bool]]) -> vol.Schema:
     """A list to pick the transmitter's ESPHome device from.
 
-    Order: devices that already run the jugbow firmware first, then ones with
-    "jugbow" in their name (likely a transmitter before its firmware update),
+    Order: devices that already run our firmware first, then ones with
+    "collar" or "jugbow" in their name (likely a transmitter before its firmware update),
     then the rest alphabetically. The first is preselected.
     """
     ordered = sorted(
         candidates.items(),
-        key=lambda kv: (not kv[1][2], "jugbow" not in f"{kv[1][0]} {kv[1][1]}".lower(), kv[1][0].lower()),
+        key=lambda kv: (not kv[1][2], not any(w in f"{kv[1][0]} {kv[1][1]}".lower() for w in ("collar", "jugbow")), kv[1][0].lower()),
     )
     options = [
         selector.SelectOptionDict(
             value=eid,
-            label=title if has_fw else f"{title} (no jugbow firmware yet)",
+            label=title if has_fw else f"{title} (no Dog Collar Remote firmware yet)",
         )
         for eid, (title, _node, has_fw) in ordered
     ]
@@ -230,12 +234,10 @@ def _name_and_limits_schema(channel: int) -> vol.Schema:
 # =============================================================================
 #  The transmitter (main config entry) + discovered collars
 # =============================================================================
-class JugbowConfigFlow(ConfigFlow, domain=DOMAIN):
+class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set the integration up; also handles collars discovered by learn mode."""
 
-    # 1 = one entry per transmitter (2.0-2.2); 2 = one entry, transmitters as
-    # sub-entries (2.3+). __init__.async_migrate_entry converts 1 -> 2.
-    VERSION = 2
+    VERSION = 1
 
     def __init__(self) -> None:
         self._discovered: dict[str, Any] = {}
@@ -260,9 +262,13 @@ class JugbowConfigFlow(ConfigFlow, domain=DOMAIN):
     # ---- 1. Set up the integration with its first transmitter ---------------
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         """Pick the ESPHome device that is the first transmitter."""
-        if self.hass.config_entries.async_entries(DOMAIN):
+        if self.hass.config_entries.async_entries(DOMAIN, include_ignore=False):
             # More transmitters are added on the integration page.
             return self.async_abort(reason="single_instance_allowed")
+
+        # A setup of the old "jugbow" integration? Offer to move it over.
+        if user_input is None and legacy_subentries(self.hass):
+            return await self.async_step_move_over()
 
         candidates = esphome_candidates(self.hass)
         if not candidates:
@@ -287,6 +293,30 @@ class JugbowConfigFlow(ConfigFlow, domain=DOMAIN):
             )
 
         return self.async_show_form(step_id="user", data_schema=esphome_picker_schema(candidates))
+
+    # ---- 1b. ...or move everything over from the old "jugbow" integration -----
+    async def async_step_move_over(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Show what will be moved, and do it once confirmed."""
+        subs = legacy_subentries(self.hass)
+        if user_input is None:
+            def names(kind: str) -> str:
+                return ", ".join(sorted(s["title"] for s in subs if s["subentry_type"] == kind)) or "-"
+
+            return self.async_show_form(
+                step_id="move_over",
+                data_schema=vol.Schema({}),
+                description_placeholders={
+                    "transmitters": names(SUBENTRY_TRANSMITTER),
+                    "collars": names(SUBENTRY_COLLAR),
+                },
+            )
+        await self.async_set_unique_id(DOMAIN)
+        self._abort_if_unique_id_configured()
+        # The old entry goes first: it frees the entity IDs for the new entities.
+        await async_remove_legacy(self.hass)
+        return self.async_create_entry(title=ENTRY_TITLE, data={}, subentries=subs)
 
     # ---- 5. A collar heard by a transmitter (Discovered) --------------------- ---------------
     async def async_step_integration_discovery(
@@ -464,7 +494,7 @@ class LearnSubentryFlow(ConfigSubentryFlow):
                 return self.async_abort(reason="not_loaded")
             self._listen_task = self.hass.async_create_task(
                 entry.runtime_data.async_wait_for_remote(LEARN_TIMEOUT),
-                "jugbow learn from remote",
+                "dog collar learn from remote",
             )
         if not self._listen_task.done():
             return self.async_show_progress(

@@ -2,7 +2,7 @@
 
 These are the plain HA buttons — handy for automations and the device page.
 The card does NOT use them for its big round buttons, because a HA button can
-only be "pressed", not held: the card calls jugbow.press / jugbow.release so
+only be "pressed", not held: the card calls dog_collar_remote.press / dog_collar_remote.release so
 press-and-hold repeats like the real remote.
 """
 
@@ -12,7 +12,7 @@ from homeassistant.components.button import ButtonEntity
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import JugbowConfigEntry
+from . import DogCollarRemoteConfigEntry
 from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE, MODES
 from .entity import CollarEntity
 from .hub import Collar, Hub
@@ -20,7 +20,7 @@ from .hub import Collar, Hub
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: JugbowConfigEntry,
+    entry: DogCollarRemoteConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     hub = entry.runtime_data

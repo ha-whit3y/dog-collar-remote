@@ -1,18 +1,18 @@
 # =============================================================================
-#  jugbow-transmitter.yaml — Jugbow dog-collar transmitter for Home Assistant
-#  jugbow-ha firmware v3.1.0
+#  collar-transmitter.yaml — dog-collar transmitter for Home Assistant
+#  dog-collar-remote firmware v3.2.0
 #
 #  Copy this file into the ESPHome Device Builder (or your ESPHome folder),
 #  pick YOUR RADIO on the one marked line below, and install.
 #
 #  The firmware itself lives in the repository and is pulled in as packages:
-#    esphome/jugbow/core.yaml          the same for every radio: the actions
+#    esphome/dog-collar-remote/core.yaml          the same for every radio: the actions
 #                                      the Home Assistant integration calls,
 #                                      the hold / repeat logic, the sensors
-#    esphome/jugbow/radio-<chip>.yaml  the radio chip you wired up:
+#    esphome/dog-collar-remote/radio-<chip>.yaml  the radio chip you wired up:
 #
 #      radio-cc1101.yaml   TI CC1101            e.g. Ebyte E07-M1101D      tested
-#      radio-sx127x.yaml   SX1276 / 77 / 78     e.g. Ra-01, Ra-02, RFM96   not yet tested
+#      radio-sx127x.yaml   SX1276 / 77 / 78     e.g. Ra-01, Ra-02, RFM96   tested (Ra-02)
 #
 #  Wiring for each radio is in the README (Hardware) and at the top of its
 #  radio file. Both use the same SPI pins on a Seeed XIAO ESP32-S3.
@@ -24,21 +24,21 @@
 # =============================================================================
 
 substitutions:
-  name: jugbow-transmitter
-  friendly_name: Jugbow Transmitter
-  ap_ssid: Jugbow Transmitter
+  name: collar-transmitter
+  friendly_name: Collar Transmitter
+  ap_ssid: Collar Transmitter
   # Optional overrides (defaults shown):
   # board: seeed_xiao_esp32s3
   # radio_cs_pin: GPIO2
 
 packages:
-  jugbow:
-    url: https://github.com/ha-whit3y/jugbow-ha
+  dog_collar_remote:
+    url: https://github.com/ha-whit3y/dog-collar-remote
     ref: main                   # or a release tag, to pin a version
     refresh: 1d
     files:
-      - esphome/jugbow/core.yaml
-      - esphome/jugbow/radio-cc1101.yaml    # <-- YOUR RADIO: radio-cc1101 or radio-sx127x
+      - esphome/dog-collar-remote/core.yaml
+      - esphome/dog-collar-remote/radio-cc1101.yaml    # <-- YOUR RADIO: radio-cc1101 or radio-sx127x
 
 api:
   encryption:

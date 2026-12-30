@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 # =============================================================================
-#  extract_and_test.py — jugbow-ha firmware v3.1.0
-#  Tests the protocol C++ EXACTLY as it ships in esphome/jugbow/core.yaml
+#  extract_and_test.py — dog-collar-remote firmware v3.2.0
+#  Tests the protocol C++ EXACTLY as it ships in esphome/dog-collar-remote/core.yaml
 #  (encode, decode, remote-ID parsing) and radio-cc1101.yaml (its frame).
 #
-#  1. Pulls the code between the "BEGIN JUGBOW ..." / "END JUGBOW ..." markers
+#  1. Pulls the code between the "BEGIN COLLAR ..." / "END COLLAR ..." markers
 #     out of the YAML lambdas (core.yaml and radio-cc1101.yaml).
 #  2. Wraps it in a small C++ test program (test_main.cpp.in).
 #  3. Compiles with g++ and runs it against cases.txt (104 packets from real
@@ -20,12 +20,12 @@
 import re, subprocess, sys, pathlib, textwrap
 
 here = pathlib.Path(__file__).resolve().parent
-yaml_text = (here.parent / "jugbow" / "core.yaml").read_text() + "\n" + \
-            (here.parent / "jugbow" / "radio-cc1101.yaml").read_text()
+yaml_text = (here.parent / "dog-collar-remote" / "core.yaml").read_text() + "\n" + \
+            (here.parent / "dog-collar-remote" / "radio-cc1101.yaml").read_text()
 
 def block(name):
     """Return the C++ between BEGIN/END markers, de-indented (first occurrence)."""
-    m = re.search(r"// ===== BEGIN JUGBOW " + name + r" =+\n(.*?)\n\s*// ===== END JUGBOW " + name, yaml_text, re.S)
+    m = re.search(r"// ===== BEGIN COLLAR " + name + r" =+\n(.*?)\n\s*// ===== END COLLAR " + name, yaml_text, re.S)
     if not m:
         sys.exit(f"marker {name} not found in YAML")
     return textwrap.dedent(m.group(1))
@@ -38,6 +38,6 @@ src = src.replace("@@CC1101_FRAME@@", block("CC1101 FRAME"))
 out = here / "build_test.cpp"
 out.write_text(src)
 
-exe = here / "jugbow_test"
+exe = here / "collar_test"
 subprocess.run(["g++", "-std=c++17", "-O2", "-Wall", str(out), "-o", str(exe)], check=True)
 sys.exit(subprocess.run([str(exe), str(here / "cases.txt")]).returncode)

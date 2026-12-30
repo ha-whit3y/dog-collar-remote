@@ -5,9 +5,9 @@
 State: the last command sent to this collar, e.g. "Vibrate 5" or "Stop".
 
 Attributes: everything the dashboard card needs to draw this collar, so the
-card can find every collar by itself (it looks for `jugbow_collar: true`):
+card can find every collar by itself (it looks for `dog_collar: true`):
 name, remote ID, channel, its limits, current levels, the IDs of its level
-dials, and its device ID (what the jugbow.press / release / stop services take).
+dials, and its device ID (what the dog_collar_remote.press / release / stop services take).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
-from . import JugbowConfigEntry
+from . import DogCollarRemoteConfigEntry
 from .const import DOMAIN, LEVEL_MAX, MODE_SHOCK, MODES, SIGNAL_TRANSMITTER_UPDATED
 from .entity import CollarEntity
 from .hub import Hub, Transmitter
@@ -29,7 +29,7 @@ from .hub import Hub, Transmitter
 
 async def async_setup_entry(
     hass: HomeAssistant,
-    entry: JugbowConfigEntry,
+    entry: DogCollarRemoteConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     hub = entry.runtime_data
@@ -54,11 +54,11 @@ class CollarSensor(CollarEntity, SensorEntity):
     def extra_state_attributes(self) -> dict[str, Any]:
         c = self.collar
         return {
-            "jugbow_collar": True,                     # the card's marker
+            "dog_collar": True,                     # the card's marker
             "collar_name": c.name,
             "remote_id": c.remote_id,
             "channel": c.channel,
-            # Device ID: what jugbow.press / release / stop take as `collar`.
+            # Device ID: what dog_collar_remote.press / release / stop take as `collar`.
             "device_id": self.registry_entry.device_id if self.registry_entry else None,
             # Name of the transmitter the last command went out through.
             "last_transmitter": (
@@ -117,9 +117,9 @@ class TransmitterSensor(SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "jugbow_transmitter": True,                # the card's marker
+            "collar_transmitter": True,                # the card's marker
             "transmitter_name": self.tx.name,
-            # Device ID: what jugbow.press / release / stop take as `transmitter`.
+            # Device ID: what dog_collar_remote.press / release / stop take as `transmitter`.
             "device_id": self.registry_entry.device_id if self.registry_entry else None,
             "radio": self.tx.radio_chip,
             "esphome_node": self.tx.node,

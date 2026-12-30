@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/radio-sx127x.yaml — jugbow-ha firmware v3.1.0
+#  esphome/dog-collar-remote/radio-sx127x.yaml — dog-collar-remote firmware v3.2.0
 #  Radio package: Semtech SX1276 / SX1277 / SX1278 in FSK mode
 #  (e.g. Ai-Thinker Ra-01 / Ra-02, HopeRF RFM95 / RFM96 / RFM98 — use a
 #  433 MHz version: Ra-02 and RFM96/98 are; Ra-01 is too).
@@ -113,7 +113,7 @@ script:
       - lambda: |-
           float khz = ${rf_frequency_khz} + id(rf_trim).state;   // kHz
           id(radio).retune((uint32_t) (khz * 1000.0f));          // Hz
-          ESP_LOGI("jugbow", "SX127x at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);
+          ESP_LOGI("collar", "SX127x at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);
 
   # ---------------------------------------------------------------------------
   #  radio_self_test: checks the SX127x one step at a time. Sends nothing.

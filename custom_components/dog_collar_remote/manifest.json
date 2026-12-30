@@ -1,6 +1,6 @@
 {
-  "domain": "jugbow",
-  "name": "Jugbow Dog Collar Remote",
+  "domain": "dog_collar_remote",
+  "name": "Dog Collar Remote",
   "after_dependencies": [
     "esphome",
     "frontend",
@@ -13,10 +13,10 @@
   "codeowners": [],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/ha-whit3y/jugbow-ha",
+  "documentation": "https://github.com/ha-whit3y/dog-collar-remote",
   "integration_type": "hub",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/ha-whit3y/jugbow-ha/issues",
+  "issue_tracker": "https://github.com/ha-whit3y/dog-collar-remote/issues",
   "requirements": [],
-  "version": "2.3.1"
+  "version": "3.0.0"
 }

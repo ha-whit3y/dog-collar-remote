@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.1.0, shared core
+#  esphome/dog-collar-remote/core.yaml — dog-collar-remote firmware v3.2.0, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -7,7 +7,7 @@
 #    - building a command packet, and decoding packets heard from a remote
 #    - the sensors, the RF frequency trim and the Radio self-test button
 #
-#  It is never used on its own: your device YAML (esphome/jugbow-transmitter.yaml)
+#  It is never used on its own: your device YAML (esphome/collar-transmitter.yaml)
 #  pulls it in together with ONE radio package from this folder:
 #    radio-cc1101.yaml   TI CC1101 (e.g. Ebyte E07-M1101D)
 #    radio-sx127x.yaml   Semtech SX1276/77/78 (e.g. Ai-Thinker Ra-01/Ra-02, RFM95/96/98)
@@ -38,7 +38,7 @@
 #      10    mode          73 beep / 72 vibrate / 71 shock
 #      11    level         beep F1-F8 (1-8), vibrate 01-10 (1-16), shock 01-63 (1-99)
 #      12-13 CRC-16/AUG-CCITT (poly 1021, init 1D0F) over bytes 4-11
-#    The C++ between the "BEGIN JUGBOW ..." / "END JUGBOW ..." markers below is
+#    The C++ between the "BEGIN COLLAR ..." / "END COLLAR ..." markers below is
 #    unit-tested on a PC against 104 real packets captured with a Flipper Zero
 #    (esphome/test/ in the repository).
 # =============================================================================
@@ -68,8 +68,8 @@ esphome:
   name: ${name}
   friendly_name: ${friendly_name}
   project:
-    name: "ha-whit3y.jugbow-ha"
-    version: "3.1.0"
+    name: "ha-whit3y.dog-collar-remote"
+    version: "3.2.0"
   on_boot:
     # ---- Radio boot check ---------------------------------------------------
     # Runs BEFORE the SPI bus and the radio component start (they are at
@@ -188,7 +188,7 @@ esphome:
             for (int q : {clk, miso, mosi, cs}) gpio_reset_pin((gpio_num_t) q);   // hand over to the SPI driver
             id(g_radio_check) = msg;
             id(g_radio_ok) = alive;
-            ESP_LOGI("jugbow", "Radio check: %s", msg);
+            ESP_LOGI("collar", "Radio check: %s", msg);
     # Late in boot, after the radio is configured: apply the saved frequency
     # trim (the radio package's radio_retune also starts it listening).
     - priority: -100
@@ -207,7 +207,7 @@ logger:
 # -----------------------------------------------------------------------------
 #  Home Assistant API — the three actions the integration calls.
 #  HA names them esphome.<node>_send / _release / _stop (<node> = this
-#  device's name with "-" turned into "_", e.g. jugbow_transmitter).
+#  device's name with "-" turned into "_", e.g. collar_transmitter).
 #  The encryption key is set in your device YAML (secrets can't live in a
 #  package fetched from GitHub).
 # -----------------------------------------------------------------------------
@@ -330,7 +330,7 @@ script:
           id(g_seq_ok) = false;
 
           // ---- 1. Remote ID: exactly 8 hex digits (spaces/colons/0x allowed)
-          // ===== BEGIN JUGBOW PARSE ID ======================================
+          // ===== BEGIN COLLAR PARSE ID ======================================
           auto jb_parse_id = [](const std::string &text, uint32_t &out) -> bool {
             std::string t = text, hex;
             size_t p = t.find_first_not_of(' ');
@@ -345,17 +345,17 @@ script:
             out = (uint32_t) strtoul(hex.c_str(), nullptr, 16);
             return true;
           };
-          // ===== END JUGBOW PARSE ID ========================================
+          // ===== END COLLAR PARSE ID ========================================
           uint32_t remote;
           if (!jb_parse_id(rid, remote)) {
-            ESP_LOGW("jugbow", "Refused: remote ID '%s' is not 8 hex digits", rid.c_str());
+            ESP_LOGW("collar", "Refused: remote ID '%s' is not 8 hex digits", rid.c_str());
             id(last_sent).publish_state("Refused: remote ID must be 8 hex digits");
             return;
           }
 
           // ---- 2. Channel (only 1 and 2 seen so far; allow up to 8)
           if (ch < 1 || ch > 8) {
-            ESP_LOGW("jugbow", "Refused: channel %d out of range", (int) ch);
+            ESP_LOGW("collar", "Refused: channel %d out of range", (int) ch);
             id(last_sent).publish_state("Refused: channel must be 1-8");
             return;
           }
@@ -416,7 +416,7 @@ script:
     max_runs: 3
     then:
       - lambda: |-
-          // ===== BEGIN JUGBOW ENCODE ========================================
+          // ===== BEGIN COLLAR ENCODE ========================================
           auto jb_crc16 = [](const uint8_t *data, int len) -> uint16_t {
             uint16_t crc = 0x1D0F;
             for (int i = 0; i < len; i++) {
@@ -443,7 +443,7 @@ script:
             out[8] = crc >> 8;
             out[9] = crc & 0xFF;
           };
-          // ===== END JUGBOW ENCODE ==========================================
+          // ===== END COLLAR ENCODE ==========================================
           id(g_tx_cnt) = id(g_counter)++;          // wraps 255 -> 0 like the remote
           jb_build(id(g_rid), id(g_ch_byte), id(g_tx_cnt), id(g_mode_byte), id(g_level_byte), id(g_pkt).data());
           id(g_tx_error) = "radio did not run";    // radio_send overwrites this
@@ -459,10 +459,10 @@ script:
           char msg[64];
           if (!id(g_tx_error).empty()) {
             snprintf(msg, sizeof(msg), "TX FAILED (%s)", id(g_tx_error).c_str());
-            ESP_LOGW("jugbow", "%s", msg);
+            ESP_LOGW("collar", "%s", msg);
           } else {
             snprintf(msg, sizeof(msg), "%s %d -> %08X ch%d", mode, level, (unsigned) id(g_rid), id(g_ch_byte) - 0xA4);
-            ESP_LOGI("jugbow", "Sent %s (counter %u, %u ms, ${radio_chip})", msg, (unsigned) id(g_tx_cnt), (unsigned) took);
+            ESP_LOGI("collar", "Sent %s (counter %u, %u ms, ${radio_chip})", msg, (unsigned) id(g_tx_cnt), (unsigned) took);
           }
           id(last_sent).publish_state(msg);
 
@@ -488,7 +488,7 @@ script:
           size_t len = pkt.size() < 10 ? pkt.size() : 10;
           for (size_t i = 0; i < len; i++) raw[i] = (uint8_t) pkt[i];
 
-          // ===== BEGIN JUGBOW DECODE ========================================
+          // ===== BEGIN COLLAR DECODE ========================================
           // CRC-16/AUG-CCITT: poly 0x1021, start 0x1D0F, MSB first, no final XOR
           auto jb_crc16 = [](const uint8_t *data, int len) -> uint16_t {
             uint16_t crc = 0x1D0F;
@@ -513,11 +513,11 @@ script:
             memcpy(out, p, 10);
             return true;
           };
-          // ===== END JUGBOW DECODE ==========================================
+          // ===== END COLLAR DECODE ==========================================
 
           uint8_t b[10];
           if (!jb_parse_packet(raw, len, b)) {
-            ESP_LOGD("jugbow", "RX: %u bytes, not a Jugbow packet (noise or a different remote), %.0f dBm",
+            ESP_LOGD("collar", "RX: %u bytes, not a collar packet (noise or a different remote), %.0f dBm",
                      (unsigned) pkt.size(), rssi);
             return;
           }
@@ -530,7 +530,7 @@ script:
 
           char rid_hex[9];
           snprintf(rid_hex, sizeof(rid_hex), "%08X", (unsigned) rid);
-          ESP_LOGI("jugbow", "Heard remote %s ch%d: %s %d (counter %u, %.0f dBm)",
+          ESP_LOGI("collar", "Heard remote %s ch%d: %s %d (counter %u, %.0f dBm)",
                    rid_hex, ch, mode, level, (unsigned) b[5], rssi);
 
           // Publish for Home Assistant.
@@ -620,7 +620,7 @@ interval:
           }
           for (int p : {clk, miso, mosi, cs}) in_up(p);
           if (hits == 3) {
-            ESP_LOGI("jugbow", "The radio answers now (0x%02X): restarting", v);
+            ESP_LOGI("collar", "The radio answers now (0x%02X): restarting", v);
             id(wire_test).publish_state("Radio found, restarting");
             App.safe_reboot();
           }

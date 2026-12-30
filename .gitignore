@@ -6,7 +6,7 @@ __pycache__/
 esphome/.esphome/
 esphome/secrets.yaml
 esphome/test/build_test.cpp
-esphome/test/jugbow_test
+esphome/test/collar_test
 esphome/test/build-*.yaml
 esphome/test/secrets.yaml
 esphome/test/.esphome/

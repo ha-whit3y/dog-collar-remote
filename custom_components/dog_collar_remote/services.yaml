@@ -9,12 +9,12 @@ press:
       required: true
       selector:
         device:
-          integration: jugbow
+          integration: dog_collar_remote
     transmitter:
       required: false
       selector:
         device:
-          integration: jugbow
+          integration: dog_collar_remote
     mode:
       required: true
       selector:
@@ -43,12 +43,12 @@ release:
       required: true
       selector:
         device:
-          integration: jugbow
+          integration: dog_collar_remote
     transmitter:
       required: false
       selector:
         device:
-          integration: jugbow
+          integration: dog_collar_remote
 
 stop:
   fields:
@@ -56,9 +56,9 @@ stop:
       required: true
       selector:
         device:
-          integration: jugbow
+          integration: dog_collar_remote
     transmitter:
       required: false
       selector:
         device:
-          integration: jugbow
+          integration: dog_collar_remote
