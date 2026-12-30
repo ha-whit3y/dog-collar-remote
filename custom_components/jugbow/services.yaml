@@ -1,11 +1,17 @@
 # Services the integration adds. `collar` is a collar DEVICE (each collar is
-# its own device under the transmitter). The card uses press + release so that
+# its own device). `transmitter` (optional) is a transmitter DEVICE: which one
+# sends. Any transmitter can reach any collar. The card uses press + release so that
 # holding a button repeats like the real remote; automations can use them too.
 
 press:
   fields:
     collar:
       required: true
+      selector:
+        device:
+          integration: jugbow
+    transmitter:
+      required: false
       selector:
         device:
           integration: jugbow
@@ -38,11 +44,21 @@ release:
       selector:
         device:
           integration: jugbow
+    transmitter:
+      required: false
+      selector:
+        device:
+          integration: jugbow
 
 stop:
   fields:
     collar:
       required: true
+      selector:
+        device:
+          integration: jugbow
+    transmitter:
+      required: false
       selector:
         device:
           integration: jugbow

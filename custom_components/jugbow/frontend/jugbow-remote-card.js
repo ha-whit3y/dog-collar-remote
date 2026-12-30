@@ -8,9 +8,14 @@
  *     # optional:
  *     title: Trainer remote      # header text
  *     collar: Rex                # collar selected when the card first loads
+ *     transmitter: Kitchen       # transmitter selected when the card first loads
+ *     show_transmitter: true     # show the transmitter dropdown even with only one
  *
  * What it shows (layout "E" from the design canvas):
  *   - a dropdown of every collar: its NAME, with "REMOTEID · channel N" under it
+ *   - with two or more transmitters, a "Send through" dropdown: any
+ *     transmitter can send to any collar, so pick the one nearest the dog.
+ *     Each shows its radio chip and whether it's online.
  *   - Beep / Vibrate / Shock side by side, each with its OWN dial and − / +
  *     (beep 1–8, vibrate 1–16, shock 1–that collar's Max shock level)
  *   - a big round button per command that works like the real remote:
@@ -23,15 +28,18 @@
  * attributes carry everything needed (jugbow_collar: true, name, remote ID,
  * channel, limits, levels, the level dials' entity IDs and the device ID).
  * The card finds collars by that marker, so it needs no configuration.
+ * Transmitters are found the same way: each has a "Status" sensor with
+ * jugbow_transmitter: true, its name, radio chip and device ID.
  *
  * Talking back: dials -> number.set_value on the collar's level entity;
  * buttons -> jugbow.press (hold: true) on pointer DOWN and jugbow.release on
- * pointer UP; STOP -> jugbow.stop. All safety limits are checked server-side.
+ * pointer UP; STOP -> jugbow.stop. Each call carries the chosen transmitter's
+ * device ID as `transmitter`. All safety limits are checked server-side.
  *
  * No build step and no external libraries: plain Web Components.
  */
 
-const CARD_VERSION = "2.1.1";
+const CARD_VERSION = "2.3.0";
 
 // The three commands, in display order, with their look.
 const MODES = [
@@ -50,10 +58,29 @@ const ICONS = {
   lock:
     '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
+  tower:
+    '<path d="M12 12v10"/><path d="M8.5 8.5a5 5 0 0 1 7 0"/><path d="M5.5 5.5a9 9 0 0 1 13 0"/><circle cx="12" cy="12" r="1.5"/>',
 };
 
 // localStorage key for "which collar was selected last" (per browser).
 const LS_KEY = "jugbow-remote-card:selected";
+// ...and "which transmitter was selected last".
+const LS_TX_KEY = "jugbow-remote-card:transmitter";
+
+function lsGet(key) {
+  try {
+    return window.localStorage.getItem(key);
+  } catch (e) {
+    return null;                 // storage blocked: fine, just don't remember
+  }
+}
+function lsSet(key, value) {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch (e) {
+    /* ignore */
+  }
+}
 
 class JugbowRemoteCard extends HTMLElement {
   constructor() {
@@ -62,8 +89,9 @@ class JugbowRemoteCard extends HTMLElement {
     this._config = {};
     this._hass = null;
     this._selected = null;      // device_id of the selected collar
+    this._selectedTx = null;    // device_id of the selected transmitter
     this._signature = "";       // collar list fingerprint: rebuild DOM when it changes
-    this._held = null;          // {deviceId, mode} while a big button is held down
+    this._held = null;          // {deviceId, txId, mode} while a big button is held down
     this._pendingLevel = {};    // mode -> level we just set, until HA confirms it
     this._errorTimer = null;
   }
@@ -98,16 +126,34 @@ class JugbowRemoteCard extends HTMLElement {
       .sort((a, b) => String(a.collar_name).localeCompare(String(b.collar_name)));
   }
 
+  /** Every transmitter the integration publishes, sorted by name. */
+  _transmitters() {
+    if (!this._hass) return [];
+    return Object.values(this._hass.states)
+      .filter((s) => s.attributes && s.attributes.jugbow_transmitter === true && s.attributes.device_id)
+      .map((s) => ({ ...s.attributes, online: s.state === "online", entity_id: s.entity_id }))
+      .sort((a, b) => String(a.transmitter_name).localeCompare(String(b.transmitter_name)));
+  }
+
+  /** The transmitter to send through: chosen, else remembered, else configured, else first. */
+  _currentTx(txs) {
+    let pick = txs.find((t) => t.device_id === this._selectedTx);
+    if (!pick) {
+      const saved = lsGet(LS_TX_KEY);
+      pick =
+        txs.find((t) => t.device_id === saved) ||
+        txs.find((t) => this._config.transmitter && t.transmitter_name === this._config.transmitter) ||
+        txs[0];
+      if (pick) this._selectedTx = pick.device_id;
+    }
+    return pick;
+  }
+
   /** The collar to show: the chosen one, else the configured one, else the first. */
   _current(collars) {
     let pick = collars.find((c) => c.device_id === this._selected);
     if (!pick) {
-      let saved = null;
-      try {
-        saved = window.localStorage.getItem(LS_KEY);
-      } catch (e) {
-        /* storage blocked: fine, just don't remember */
-      }
+      const saved = lsGet(LS_KEY);
       pick =
         collars.find((c) => c.device_id === saved) ||
         collars.find((c) => this._config.collar && c.collar_name === this._config.collar) ||
@@ -126,19 +172,24 @@ class JugbowRemoteCard extends HTMLElement {
   _render() {
     const collars = this._collars();
     const cur = this._current(collars);
+    const txs = this._transmitters();
+    const tx = this._currentTx(txs);
     const sig = JSON.stringify([
       this._config.title,
+      this._config.show_transmitter,
       this._selected,
+      this._selectedTx,
       collars.map((c) => [c.device_id, c.collar_name, c.remote_id, c.channel, c.shock_enabled]),
+      txs.map((t) => [t.device_id, t.transmitter_name]),
     ]);
     if (sig !== this._signature) {
       this._signature = sig;
-      this._build(collars, cur);
+      this._build(collars, cur, txs, tx);
     }
-    if (cur) this._update(cur);
+    if (cur) this._update(cur, txs, tx);
   }
 
-  _build(collars, cur) {
+  _build(collars, cur, txs, tx) {
     const root = this.shadowRoot;
     root.innerHTML = `<style>${STYLE}</style>`;
     const card = document.createElement("ha-card");
@@ -180,11 +231,7 @@ class JugbowRemoteCard extends HTMLElement {
     sel.addEventListener("change", () => {
       this._selected = sel.value;
       this._pendingLevel = {};
-      try {
-        window.localStorage.setItem(LS_KEY, sel.value);
-      } catch (e) {
-        /* ignore */
-      }
+      lsSet(LS_KEY, sel.value);
       this._render();
     });
     names.appendChild(el("span", "picker-name", cur.collar_name));
@@ -193,6 +240,37 @@ class JugbowRemoteCard extends HTMLElement {
     pickBox.appendChild(svg(ICONS.chevron, 20, "picker-chev"));
     pickBox.appendChild(sel); // invisible, on top: the whole box opens it
     wrap.appendChild(pickBox);
+
+    // Transmitter dropdown ("Send through"): only when there is a choice to
+    // make (two or more), or when the card config asks for it.
+    this._txSub = null;
+    if (tx && (txs.length > 1 || this._config.show_transmitter)) {
+      const txBox = el("label", "picker picker-tx");
+      txBox.appendChild(svg(ICONS.tower, 20, "picker-icon"));
+      const txText = el("span", "picker-text");
+      const txSel = document.createElement("select");
+      txSel.setAttribute("aria-label", "Transmitter");
+      txs.forEach((t) => {
+        const o = document.createElement("option");
+        o.value = t.device_id;
+        o.textContent = t.online ? t.transmitter_name : `${t.transmitter_name} (offline)`;
+        if (t.device_id === tx.device_id) o.selected = true;
+        txSel.appendChild(o);
+      });
+      txSel.addEventListener("change", () => {
+        this._selectedTx = txSel.value;
+        lsSet(LS_TX_KEY, txSel.value);
+        this._render();
+      });
+      txText.appendChild(el("span", "picker-over", "Send through"));
+      txText.appendChild(el("span", "picker-name picker-name-tx", tx.transmitter_name));
+      this._txSub = el("span", "picker-sub", "");
+      txText.appendChild(this._txSub);
+      txBox.appendChild(txText);
+      txBox.appendChild(svg(ICONS.chevron, 20, "picker-chev"));
+      txBox.appendChild(txSel);
+      wrap.appendChild(txBox);
+    }
 
     // Three command columns
     const grid = el("div", "grid");
@@ -265,8 +343,13 @@ class JugbowRemoteCard extends HTMLElement {
   }
 
   /** Refresh numbers, rings and footer without touching the DOM structure. */
-  _update(cur) {
+  _update(cur, txs, tx) {
     if (!this._cols) return;
+    if (this._txSub && tx) {
+      // Radio chip + online, kept live (it changes without a rebuild).
+      this._txSub.textContent = [tx.radio, tx.online ? "online" : "offline"].filter(Boolean).join(" · ");
+      this._txSub.classList.toggle("offline", !tx.online);
+    }
     MODES.forEach((m) => {
       const c = this._cols[m.key];
       const max = (cur.level_max && cur.level_max[m.key]) || 1;
@@ -289,8 +372,9 @@ class JugbowRemoteCard extends HTMLElement {
 
     const when = cur.last_sent_at ? new Date(cur.last_sent_at) : null;
     const sent = cur.last_sent && !["unknown", "unavailable"].includes(cur.last_sent);
+    const via = txs && txs.length > 1 && cur.last_transmitter ? ` via ${cur.last_transmitter}` : "";
     this._lastEl.textContent = sent
-      ? `Last sent: ${cur.last_sent} → ${cur.collar_name}${when ? " · " + when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}`
+      ? `Last sent: ${cur.last_sent} → ${cur.collar_name}${via}${when ? " · " + when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}`
       : "Nothing sent yet";
     this._limitEl.textContent = cur.shock_enabled ? `Shock max ${cur.max_shock}` : "Shock locked";
   }
@@ -334,7 +418,10 @@ class JugbowRemoteCard extends HTMLElement {
       btn.classList.add("pressed");
       const cur = this._current(this._collars());
       if (!cur) return;
-      this._held = { deviceId: cur.device_id, mode };
+      const tx = this._currentTx(this._transmitters());
+      // Remember WHICH transmitter is repeating, so the release goes to it
+      // even if the dropdown is changed while the button is held.
+      this._held = { deviceId: cur.device_id, txId: tx ? tx.device_id : null, mode };
       this._call("press", { mode, hold: true });
     };
     const up = () => {
@@ -342,8 +429,10 @@ class JugbowRemoteCard extends HTMLElement {
       if (!this._held) return;
       const held = this._held;
       this._held = null;
+      const data = { collar: held.deviceId };
+      if (held.txId) data.transmitter = held.txId;
       this._hass
-        .callService("jugbow", "release", { collar: held.deviceId })
+        .callService("jugbow", "release", data)
         .catch((e) => this._showError(e));
     };
     btn.addEventListener("pointerdown", down);
@@ -359,12 +448,15 @@ class JugbowRemoteCard extends HTMLElement {
     });
   }
 
-  /** Call jugbow.<service> for the selected collar. */
+  /** Call jugbow.<service> for the selected collar, through the selected transmitter. */
   _call(service, data) {
     const cur = this._current(this._collars());
     if (!cur) return;
+    const tx = this._currentTx(this._transmitters());
+    const payload = { collar: cur.device_id, ...data };
+    if (tx) payload.transmitter = tx.device_id;
     this._hass
-      .callService("jugbow", service, { collar: cur.device_id, ...data })
+      .callService("jugbow", service, payload)
       .catch((e) => this._showError(e));
   }
 
@@ -419,6 +511,11 @@ const STYLE = `
   .picker-name { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .picker-sub { font-size: 13px; color: #CBD2D9; }
   .picker-chev { color: #CBD2D9; display: flex; }
+  .picker-tx { min-height: 56px; }
+  .picker-icon { color: #CBD2D9; display: flex; }
+  .picker-over { font-size: 11px; color: #9AA4AF; text-transform: uppercase; letter-spacing: 0.06em; }
+  .picker-name-tx { font-size: 15px; }
+  .picker-sub.offline { color: #FCA5A5; }
   .picker select {
     position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
     cursor: pointer; font-size: 16px;
@@ -482,7 +579,7 @@ window.customCards = window.customCards || [];
 window.customCards.push({
   type: "jugbow-remote-card",
   name: "Jugbow trainer remote",
-  description: "Remote-style control for Jugbow collars: pick a collar, set levels, press or hold.",
+  description: "Remote-style control for Jugbow collars: pick a collar (and transmitter), set levels, press or hold.",
 });
 
 console.info(`%c JUGBOW-REMOTE-CARD %c v${CARD_VERSION} `, "background:#14B8A6;color:#04201D", "");

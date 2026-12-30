@@ -1,8 +1,9 @@
-"""Test fixtures: a fake ESPHome transmitter for the jugbow integration.
+"""Test fixtures: fake ESPHome transmitters for the jugbow integration.
 
 The real firmware is replaced by service handlers registered as
-esphome.jugbow_transmitter_send / _release / _stop, which just record what
-they were called with, so tests can check exactly what would go on the air.
+esphome.<node>_send / _release / _stop, which just record what they were
+called with, so tests can check exactly what would go on the air, and
+through which transmitter.
 """
 
 from __future__ import annotations
@@ -20,38 +21,68 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     yield
 
 
-@pytest.fixture
-def fw_calls(hass: HomeAssistant) -> list[tuple[str, dict]]:
-    """Fake firmware: records (action, data) for every call."""
+def fake_firmware(hass: HomeAssistant, node: str) -> list[tuple[str, dict]]:
+    """Register esphome.<node>_send / _release / _stop; record (action, data)."""
     calls: list[tuple[str, dict]] = []
 
     async def _handler(call: ServiceCall) -> None:
-        calls.append((call.service.removeprefix("jugbow_transmitter_"), dict(call.data)))
+        calls.append((call.service.removeprefix(f"{node}_"), dict(call.data)))
 
     for action in ("send", "release", "stop"):
-        hass.services.async_register("esphome", f"jugbow_transmitter_{action}", _handler)
+        hass.services.async_register("esphome", f"{node}_{action}", _handler)
     return calls
+
+
+def fake_esphome_entry(hass: HomeAssistant, title: str, device_name: str, mac: str) -> MockConfigEntry:
+    """A loaded ESPHome config entry with the firmware's Heard + Radio sensors."""
+    node = device_name.replace("-", "_")
+    entry = MockConfigEntry(
+        domain="esphome",
+        title=title,
+        data={"device_name": device_name, "host": "10.0.0.2", "port": 6053},
+    )
+    entry.add_to_hass(hass)
+    entry.mock_state(hass, ConfigEntryState.LOADED)
+    reg = er.async_get(hass)
+    reg.async_get_or_create(
+        "sensor", "esphome", f"{mac}-text_sensor-heard_packet",
+        config_entry=entry, original_name="Heard packet",
+        suggested_object_id=f"{node}_heard_packet",
+    )
+    # Firmware 3.0+: the radio chip it was built for.
+    reg.async_get_or_create(
+        "sensor", "esphome", f"{mac}-text_sensor-radio",
+        config_entry=entry, original_name="Radio",
+        suggested_object_id=f"{node}_radio",
+    )
+    return entry
+
+
+@pytest.fixture
+def fw_calls(hass: HomeAssistant) -> list[tuple[str, dict]]:
+    """Fake firmware of the first transmitter (jugbow-transmitter)."""
+    return fake_firmware(hass, "jugbow_transmitter")
+
+
+@pytest.fixture
+def fw_calls2(hass: HomeAssistant) -> list[tuple[str, dict]]:
+    """Fake firmware of a second transmitter (jugbow-kitchen)."""
+    return fake_firmware(hass, "jugbow_kitchen")
 
 
 @pytest.fixture
 def esphome_entry(hass: HomeAssistant):
-    """A loaded ESPHome config entry for the transmitter, with a Heard sensor."""
-    entry = MockConfigEntry(
-        domain="esphome",
-        title="Jugbow Transmitter",
-        data={"device_name": "jugbow-transmitter", "host": "10.0.0.2", "port": 6053},
-    )
-    entry.add_to_hass(hass)
-    entry.mock_state(hass, ConfigEntryState.LOADED)
-    er.async_get(hass).async_get_or_create(
-        "sensor",
-        "esphome",
-        "AA:BB:CC:DD:EE:FF-text_sensor-heard_packet",
-        config_entry=entry,
-        original_name="Heard packet",
-        suggested_object_id="jugbow_transmitter_heard_packet",
-    )
+    """The first transmitter's ESPHome entry."""
+    entry = fake_esphome_entry(hass, "Jugbow Transmitter", "jugbow-transmitter", "AA:BB:CC:DD:EE:FF")
     yield entry
     # Mark it unloaded again so teardown doesn't try to unload the (not
     # installed) real ESPHome integration.
+    entry.mock_state(hass, ConfigEntryState.NOT_LOADED)
+
+
+@pytest.fixture
+def esphome_entry2(hass: HomeAssistant):
+    """A second transmitter's ESPHome entry."""
+    entry = fake_esphome_entry(hass, "Jugbow Kitchen", "jugbow-kitchen", "11:22:33:44:55:66")
+    yield entry
     entry.mock_state(hass, ConfigEntryState.NOT_LOADED)

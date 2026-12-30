@@ -1,23 +1,27 @@
 #!/usr/bin/env python3
 # =============================================================================
-#  extract_and_test.py — jugbow-ha firmware v2.0.0
-#  Tests the protocol C++ EXACTLY as it ships inside jugbow-transmitter.yaml.
+#  extract_and_test.py — jugbow-ha firmware v3.1.0
+#  Tests the protocol C++ EXACTLY as it ships in esphome/jugbow/core.yaml
+#  (encode, decode, remote-ID parsing) and radio-cc1101.yaml (its frame).
 #
 #  1. Pulls the code between the "BEGIN JUGBOW ..." / "END JUGBOW ..." markers
-#     out of the YAML lambdas.
+#     out of the YAML lambdas (core.yaml and radio-cc1101.yaml).
 #  2. Wraps it in a small C++ test program (test_main.cpp.in).
 #  3. Compiles with g++ and runs it against cases.txt (104 packets from real
-#     Flipper Zero captures, remote ID replaced and CRC recomputed): builds each one the way
-#     the device transmits it, checks the 1056-bit preamble, finds the sync
-#     word the way the radio does, parses it back, and flips every bit to
-#     make sure the CRC catches it.
+#     Flipper Zero captures, remote ID replaced and CRC recomputed): builds each one,
+#     puts it on the "air" the way each radio family frames it (CC1101: chip
+#     preamble + refilled preamble bytes; SX127x: 132-byte
+#     preamble + 4-byte sync), checks the 1056-bit preamble, finds the sync
+#     word the way the radio does, parses it back, flips every bit to make
+#     sure the CRC catches it, and checks the noise filter.
 #
 #  Usage:  python3 extract_and_test.py      (needs python3 + g++)
 # =============================================================================
 import re, subprocess, sys, pathlib, textwrap
 
 here = pathlib.Path(__file__).resolve().parent
-yaml_text = (here.parent / "jugbow-transmitter.yaml").read_text()
+yaml_text = (here.parent / "jugbow" / "core.yaml").read_text() + "\n" + \
+            (here.parent / "jugbow" / "radio-cc1101.yaml").read_text()
 
 def block(name):
     """Return the C++ between BEGIN/END markers, de-indented (first occurrence)."""
@@ -30,6 +34,7 @@ src = (here / "test_main.cpp.in").read_text()
 src = src.replace("@@DECODE@@", block("DECODE"))
 src = src.replace("@@ENCODE@@", block("ENCODE"))
 src = src.replace("@@PARSE_ID@@", block("PARSE ID"))
+src = src.replace("@@CC1101_FRAME@@", block("CC1101 FRAME"))
 out = here / "build_test.cpp"
 out.write_text(src)
 

@@ -4,77 +4,125 @@
 
 Control **Jugbow DT-612** dog-training collars (beep, vibrate, shock) from
 Home Assistant, through a small DIY 433 MHz transmitter: a Seeed XIAO
-ESP32-S3 plus a CC1101 radio, running ESPHome.
+ESP32-S3 plus a 433 MHz radio module, running ESPHome. Four radio chips are
+supported: the CC1101 and the SX1276/77/78 (e.g. Ai-Thinker Ra-02).
 
 This repository has three parts:
 
 | Part | Folder | What it is |
 |---|---|---|
-| Integration | `custom_components/jugbow/` | The transmitter is the integration; **each collar is its own entry** under it, with its own safety limits |
+| Integration | `custom_components/jugbow/` | One integration entry holding your **transmitters** and **collars**; any transmitter can send to any collar, and each collar has its own safety limits |
 | Card | `custom_components/jugbow/frontend/` | A remote-style dashboard card, installed automatically with the integration |
-| Firmware | `esphome/` | The ESPHome configuration for the transmitter |
-| Hardware | `docs/` | Wiring diagram for the transmitter ([below](#hardware)) |
+| Firmware | `esphome/` | The ESPHome configuration for a transmitter: a shared core plus one package per radio chip |
+| Hardware | `docs/` | Wiring diagrams for a transmitter ([below](#hardware)) |
 
 ## How it works
 
 ```
  Dashboard card ──► jugbow.press / release / stop ──► integration (limits) ──►
- ESPHome API action ──► ESP32-S3 + CC1101 ──► 433.62 MHz ──► collar
+ ESPHome API action ──► ESP32-S3 + radio ──► 433.62 MHz ──► collar
 
  Jugbow remote pressed nearby ──► "Heard packet" ──► "New collar found" in HA
 ```
 
-* **The transmitter** is one integration entry. It points at the ESPHome
-  device that has the radio.
+* **Transmitters**: each one is an ESPHome device with a radio (CC1101 or
+  Ra-02), added on the integration page (**Add transmitter**). You can have
+  several, e.g. one in the house and one in the workshop, each with either
+  radio. **Any transmitter can send to any collar**; the card has a
+  "Send through" dropdown when there's more than one.
 * **Each collar** is a sub-entry: a name, the remote ID and channel it obeys,
   and its own **safety limits** (allow shock, max shock level, longest hold).
   The limits are enforced by the integration before anything is sent; the
   firmware keeps only the protocol's own maximums as a last safety net.
 * **Adding a collar**: on the integration page, select **Auto-add from remote**
-  and press a button on the collar's remote near the transmitter; the remote
+  and press a button on the collar's remote near any transmitter; the remote
   ID and channel are filled in for you. (**Add collar** lets you type them
-  instead, and a remote pressed near the transmitter at any other time shows
+  instead, and a remote pressed near a transmitter at any other time shows
   up as *Discovered* on the Integrations page.)
 * **Holding a button works like the real remote**: press = one packet, hold =
   keeps repeating until you let go (or until the collar's longest-hold limit).
 
 ## Hardware
 
-You build the transmitter yourself: about 15 minutes of soldering.
+You build the transmitter yourself: an ESP32-S3 board, one 433 MHz radio
+module and about 15 minutes of soldering.
+
+### Choosing a radio
+
+ESPHome sets the radio when the firmware is built, so you pick yours on one
+line of the device YAML ([Install](#1-firmware-esphome)). Use a module made
+for **433 MHz**: most of these chips are also sold in 868/915 MHz versions.
+
+| Radio package | Chip | Example modules | Status |
+|---|---|---|---|
+| `radio-cc1101` | TI CC1101 | Ebyte E07-M1101D | Tested with the collars |
+| `radio-sx127x` | Semtech SX1276 / 77 / 78 | Ai-Thinker Ra-01, Ra-02; HopeRF RFM96 / RFM98 | Tested with the collars (Ra-02) |
+
+The SX127x sends the collar's long wake-up preamble and its full 4-byte
+sync word itself, and transmits at up to +17 dBm (the CC1101 manages about
++10).
+
+### Wiring
+
+Both radios use the same SPI pins on a Seeed XIAO ESP32-S3; only the control
+lines differ. Wire by the **names printed on your module**: pin order differs
+between boards.
+
+| XIAO pin | GPIO | CC1101 | SX127x (Ra-02) |
+|---|---|---|---|
+| GND | — | GND | GND |
+| 3V3 | — | VCC | 3.3V |
+| D8 | GPIO7 | SCK | SCK |
+| D4 | GPIO5 | MISO (GDO1) | MISO |
+| D5 | GPIO6 | MOSI | MOSI |
+| D1 | GPIO2 | CSN | NSS |
+| D0 | GPIO1 | GDO0 | DIO0 |
+| D2 | GPIO3 | — | RST (required) |
+| D3 | GPIO4 | GDO2 (unused) | DIO2 (unused) |
+
+**3.3 V only** on both modules: 5 V destroys them. On the XIAO the 5V pin sits
+right next to GND and 3V3, so double-check that wire.
+
+**CC1101 (Ebyte E07-M1101D)**: the header is two rows of four.
 
 ![Wiring diagram: XIAO ESP32-S3 to CC1101](https://raw.githubusercontent.com/ha-whit3y/jugbow-ha/main/docs/wiring.png)
 
-**Parts**
+**SX127x (Ra-02 on its blue breakout board)**: SPI on the top row; power, RST
+and DIO0 on the bottom row.
+
+![Wiring diagram: XIAO ESP32-S3 to Ra-02](https://raw.githubusercontent.com/ha-whit3y/jugbow-ha/main/docs/wiring-sx127x-ra02.png)
+
+**Built one before firmware 3.1.0?** MISO and MOSI used to be on D9 and D10.
+Either move those two wires to D4 and D5, or keep them and add
+`radio_miso_pin: GPIO8` and `radio_mosi_pin: GPIO9` to the `substitutions:`
+of your device YAML.
+
+Module notes:
+
+* **Ra-02 / RFM9x**: the antenna socket is a tiny u.FL. Use a 433 MHz u.FL
+  antenna or a u.FL-to-SMA pigtail.
+* Another ESP32 board? Set `board` and the `radio_*_pin` substitutions in
+  your device YAML; each radio file lists its pin names at the top.
+
+### Parts
 
 | Part | Notes |
 |---|---|
 | Seeed Studio XIAO ESP32-S3 | Comes with a small WiFi antenna for its u.FL socket; use it |
-| CC1101 433 MHz module | Tested with the Ebyte E07-M1101D (8-pin, SMA). Other CC1101 boards work, but their pin order differs: wire by the names printed on the board |
-| 433 MHz antenna (SMA) | A coiled-whip antenna is noticeably better than a short stub |
-| 10 µF capacitor (marked 106) | Across the CC1101's VCC and GND. A 100 nF one beside it is a bonus |
-| 8 jumper wires | Keep them short |
+| One 433 MHz radio module | See [Choosing a radio](#choosing-a-radio) |
+| 433 MHz antenna | SMA or u.FL to suit the module. A coiled whip is noticeably better than a short stub |
+| 10 µF capacitor (marked 106) | Across the radio's 3.3 V and GND, right at the module. A 100 nF one beside it is a bonus |
+| Jumper wires | Keep them short; solid-core wire survives handling better than thin stranded |
 | USB-C 5 V power supply | Any phone charger |
 
-**Wiring**
-
-| Wire | XIAO pin | GPIO | CC1101 pin |
-|---|---|---|---|
-| black | GND | — | 1 GND |
-| red | 3V3 | — | 2 VCC (**3.3 V only**: 5 V destroys the CC1101) |
-| orange | D0 | GPIO1 | 3 GDO0 |
-| purple | D1 | GPIO2 | 4 CSN |
-| green | D8 | GPIO7 | 5 SCK |
-| blue | D10 | GPIO9 | 6 MOSI |
-| teal | D9 | GPIO8 | 7 MISO / GDO1 |
-| grey (optional) | D3 | GPIO4 | 8 GDO2, not used by the firmware |
-
-**Steps**
+### Steps
 
 1. Wire the two boards as above. Short wires (under 10 cm) keep the SPI bus reliable.
-2. Solder the 10 µF capacitor across the CC1101's VCC and GND pins, right at the module.
-3. Screw on the 433 MHz antenna before powering up (transmitting without an antenna can damage the radio), and plug the WiFi antenna into the XIAO.
-4. Flash the firmware and add the integration (next section).
-5. If the collar misses some commands, sweep **RF frequency trim** on the transmitter's device page (Configuration) while sending beeps, and keep the middle of the range where every beep lands. Cheap CC1101 modules are often 10–30 kHz off.
+2. Solder the 10 µF capacitor across the radio's 3.3 V and GND pins, right at the module.
+3. Fit the 433 MHz antenna before powering up (transmitting without an antenna can damage the radio), and plug the WiFi antenna into the XIAO.
+4. Flash the firmware and add the integration (next section). A new board's first flash is over USB.
+5. Look at **Radio check** (transmitter's device page, Diagnostic): `OK` means the radio answers. If it says `NO ANSWER`, touch a GND wire to each signal pad on the radio module (never its 3.3 V pad) and watch **Wire test**, which shows the XIAO pin that pad really reaches. For more detail, press **Radio self-test** (transmitter's device page, Diagnostic) with the ESPHome log open: it checks the radio answers and is set up.
+6. If the collar misses some commands, sweep **RF frequency trim** (Configuration) while sending beeps, and keep the middle of the range where every beep lands. Radio crystals are often 10–30 kHz off.
 
 ## Install
 
@@ -83,12 +131,19 @@ You build the transmitter yourself: about 15 minutes of soldering.
 1. In the ESPHome Device Builder, create a device named `jugbow-transmitter`
    for a Seeed XIAO ESP32-S3, then replace its YAML with
    [`esphome/jugbow-transmitter.yaml`](esphome/jugbow-transmitter.yaml).
-2. Make sure your ESPHome `secrets.yaml` has `wifi_ssid`, `wifi_password`,
+2. **Pick your radio** on the marked line in its `packages:` block:
+   `radio-cc1101` or `radio-sx127x`.
+   That file pulls the firmware from this repository (the shared
+   `esphome/jugbow/core.yaml` plus your radio's package), so a fix here
+   reaches your board the next time you install. Set `ref:` to a release tag
+   to stay on one version.
+3. Make sure your ESPHome `secrets.yaml` has `wifi_ssid`, `wifi_password`,
    `encryption_key` (a 32-byte base64 API key), `ota_password` and
    `ap_password`.
-3. Install it, and add the device to Home Assistant (ESPHome integration).
-4. The protocol is described at the top of the YAML; wiring is
-   [above](#hardware).
+4. Install it (the first time over USB), and add the device to Home
+   Assistant (ESPHome integration).
+5. The protocol is described at the top of `esphome/jugbow/core.yaml`;
+   wiring is [above](#hardware).
 
 ### 2. Integration + card (HACS)
 
@@ -96,8 +151,9 @@ You build the transmitter yourself: about 15 minutes of soldering.
    **Custom repositories** → add this repository's URL, type **Integration**.
 2. Install **Jugbow Dog Collar Remote**, then restart Home Assistant.
 3. **Settings → Devices & services → Add integration → Jugbow Dog Collar Remote**, and
-   pick the transmitter.
-4. Add collars: on the integration page select **Auto-add from remote** and
+   pick your (first) transmitter.
+4. More transmitters: on the integration page select **Add transmitter**.
+5. Add collars: on the integration page select **Auto-add from remote** and
    press a button on the collar's remote, or use **Add collar** to type the
    remote ID and channel.
 
@@ -110,11 +166,15 @@ type: custom:jugbow-remote-card
 # optional
 title: Trainer remote
 collar: Rex          # collar shown first (the card remembers your last pick)
+transmitter: Workshop  # transmitter selected first (also remembered)
+show_transmitter: true # show the transmitter dropdown even with only one
 ```
 
-The card finds every collar by itself. It shows a collar dropdown (name, with
-remote ID and channel underneath), a dial per command (beep 1–8, vibrate
-1–16, shock 1–that collar's limit), press-and-hold buttons and STOP.
+The card finds every collar and transmitter by itself. It shows a collar
+dropdown (name, with remote ID and channel underneath), a **Send through**
+dropdown when you have two or more transmitters (each with its radio chip and
+online / offline), a dial per command (beep 1–8, vibrate 1–16, shock 1–that
+collar's limit), press-and-hold buttons and STOP.
 
 ## Entities per collar
 
@@ -127,6 +187,11 @@ Each collar is a device with:
 | `button.<collar>_stop` | Interrupt the collar (sends Beep 1) |
 | `sensor.<collar>_last_command` | Last command sent; its attributes feed the card |
 
+Each transmitter is a device too, with `sensor.<transmitter>_status`
+(online / offline; attributes: radio chip, device ID) that feeds the card's
+transmitter dropdown. Its model line shows the radio, e.g.
+"ESP32 + SX127x transmitter".
+
 The limits themselves are not entities on purpose — change them under the
 collar on the integration page (**⋮ → Reconfigure**), so nothing on a
 dashboard can raise them.
@@ -135,11 +200,24 @@ dashboard can raise them.
 
 | Service | Fields | |
 |---|---|---|
-| `jugbow.press` | `collar` (device), `mode` (beep/vibrate/shock), `level` (optional), `hold` | Send now; with `hold: true` keep repeating until `jugbow.release` |
-| `jugbow.release` | `collar` | Stop repeating |
-| `jugbow.stop` | `collar` | Interrupt the collar |
+| `jugbow.press` | `collar` (device), `mode` (beep/vibrate/shock), `level` (optional), `hold`, `transmitter` (optional device) | Send now; with `hold: true` keep repeating until `jugbow.release` |
+| `jugbow.release` | `collar`, `transmitter` (optional) | Stop repeating |
+| `jugbow.stop` | `collar`, `transmitter` (optional) | Interrupt the collar |
 
-An event `jugbow_sent` is fired for every command sent.
+Which transmitter sends when you leave `transmitter` out: **press** uses the
+first transmitter by name; **release** goes to the one this collar was last
+sent through (the one repeating); **stop** sends its Beep 1 through that same
+one and releases every other transmitter, so nothing keeps repeating anywhere.
+
+An event `jugbow_sent` is fired for every command sent (with the
+transmitter's name).
+
+### Upgrading from 2.2 or earlier
+
+Before 2.3, each transmitter was its own integration entry. On the first
+start after updating, the entry is converted in place: its transmitter becomes
+the first transmitter sub-entry, and the collars stay exactly as they were
+(same devices, entity IDs and dashboard).
 
 ## Tests
 
@@ -147,6 +225,7 @@ An event `jugbow_sent` is fired for every command sent.
 pip install pytest-homeassistant-custom-component
 pytest                                   # integration: flows, limits, discovery
 python3 esphome/test/extract_and_test.py # firmware protocol code vs 104 captured packets
+python3 esphome/test/make_builds.py      # then: esphome compile esphome/test/build-<radio>.yaml
 ```
 
 ## Safety

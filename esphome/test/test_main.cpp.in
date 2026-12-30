@@ -1,8 +1,8 @@
 // =============================================================================
-//  test_main.cpp.in — template for extract_and_test.py (jugbow-ha firmware v2.0.0)
-//  The @@ placeholders in the three functions below are replaced by the code
-//  blocks copied out of jugbow-transmitter.yaml, so the test runs EXACTLY the
-//  C++ that ships on the device.
+//  test_main.cpp.in — template for extract_and_test.py (jugbow-ha firmware v3.1.0)
+//  The @@ placeholders in the functions below are replaced by the code blocks
+//  copied out of esphome/jugbow/core.yaml and radio-cc1101.yaml, so the test
+//  runs EXACTLY the C++ that ships on the device.
 // =============================================================================
 #include <cctype>
 #include <cstdint>
@@ -15,18 +15,43 @@
 #include <vector>
 
 // Wrap each YAML block in a function so its local lambdas are in scope.
-static size_t yaml_build(uint32_t rid, uint8_t ch, uint8_t cnt, uint8_t mode, uint8_t lvl, uint8_t *out) {
+static void yaml_build(uint32_t rid, uint8_t ch, uint8_t cnt, uint8_t mode, uint8_t lvl, uint8_t *out10) {
 @@ENCODE@@
-  if (JB_TX_LEN != 120) return 0;               // the device's buffer is 120 bytes
-  return jb_build(rid, ch, cnt, mode, lvl, out);
+  jb_build(rid, ch, cnt, mode, lvl, out10);
 }
-static bool yaml_parse(const std::vector<uint8_t> &x, uint8_t *b) {
+static size_t yaml_cc1101_frame(const uint8_t *pkt10, uint8_t *out) {
+@@CC1101_FRAME@@
+  if (JB_TX_LEN != 120) return 0;               // the device's buffer is 120 bytes
+  return jb_frame(pkt10, out);
+}
+static bool yaml_parse(const uint8_t *p, size_t n, uint8_t *b) {
 @@DECODE@@
-  return jb_parse_packet(x, b);
+  return jb_parse_packet(p, n, b);
 }
 static bool yaml_parse_id(const std::string &s, uint32_t &out) {
 @@PARSE_ID@@
   return jb_parse_id(s, out);
+}
+
+static std::vector<int> to_bits(const std::vector<uint8_t> &bytes) {
+  std::vector<int> bits;
+  for (uint8_t b : bytes) for (int k = 7; k >= 0; k--) bits.push_back((b >> k) & 1);
+  return bits;
+}
+// Length of the 1010... run at the start (starting with 1), like the remote's.
+static int preamble_bits(const std::vector<int> &bits) {
+  int pre = 0;
+  while (pre < (int) bits.size() && bits[pre] == ((pre % 2) == 0 ? 1 : 0)) pre++;
+  return pre;   // 0x3A starts "00", so the run stops exactly at the sync word
+}
+// Bit index just after the FIRST match of a sync word of `nbits` bits.
+static int find_sync(const std::vector<int> &bits, uint32_t sync, int nbits) {
+  uint32_t win = 0, mask = nbits == 32 ? 0xFFFFFFFFu : ((1u << nbits) - 1);
+  for (int i = 0; i < (int) bits.size(); i++) {
+    win = ((win << 1) | bits[i]) & mask;
+    if (i >= nbits - 1 && win == sync) return i + 1;
+  }
+  return -1;
 }
 
 int main(int argc, char **argv) {
@@ -41,44 +66,70 @@ int main(int argc, char **argv) {
     for (int i = 0; i < 14; i++) exp[i] = (uint8_t) strtoul(hex.substr(i * 2, 2).c_str(), nullptr, 16);
     uint32_t rid = ((uint32_t) exp[4] << 24) | (exp[5] << 16) | (exp[6] << 8) | exp[7];
 
-    // 1. TX: build the 120 bytes from the captured packet's fields.
-    uint8_t tx[120];
-    size_t n = yaml_build(rid, exp[8], exp[9], exp[10], exp[11], tx);
-    if (n != 120 || memcmp(tx + 106, exp, 14) != 0) { printf("FAIL build %s\n", hex.c_str()); failed++; continue; }
+    // 1. Core: build the 10 command bytes from the captured packet's fields.
+    uint8_t pkt[10];
+    yaml_build(rid, exp[8], exp[9], exp[10], exp[11], pkt);
+    if (memcmp(pkt, exp + 4, 10) != 0) { printf("FAIL build %s\n", hex.c_str()); failed++; continue; }
 
-    // 2. What actually goes on the air: the radio's own 24-byte preamble and
-    //    2 sync bytes (both 0xAA while transmitting), then our 120 bytes.
-    std::vector<uint8_t> air(26, 0xAA);
-    air.insert(air.end(), tx, tx + n);
-    std::vector<int> bits;
-    for (uint8_t b : air) for (int k = 7; k >= 0; k--) bits.push_back((b >> k) & 1);
-    //    a) exactly 1056 bits of 1010... (starting with 1) before the sync word,
-    //       like the real remote
-    int pre = 0;
-    while (pre < (int) bits.size() && bits[pre] == ((pre % 2) == 0 ? 1 : 0)) pre++;
-    // the alternation runs one bit into 0x3A (0011 1010) only if it starts "10";
-    // 0x3A starts with "00", so it stops exactly at the sync word
-    if (pre != 1056) { printf("FAIL preamble %d bits %s\n", pre, hex.c_str()); failed++; continue; }
+    // 2a. CC1101 on the air: its own 24-byte preamble and 2 sync bytes (both
+    //     0xAA while transmitting), then the 120 bytes radio_send writes.
+    uint8_t frame[120];
+    size_t n = yaml_cc1101_frame(pkt, frame);
+    std::vector<uint8_t> air_cc(26, 0xAA);
+    air_cc.insert(air_cc.end(), frame, frame + n);
+    // 2b. SX127x on the air: 132-byte preamble set in the
+    //     radio config, 4-byte sync word, then the 10 bytes.
+    std::vector<uint8_t> air_sx(132, 0xAA);
+    const uint8_t sync[4] = {0x3A, 0x97, 0xB2, 0x59};
+    air_sx.insert(air_sx.end(), sync, sync + 4);
+    air_sx.insert(air_sx.end(), pkt, pkt + 10);
 
-    // 3. RX (learn mode): the radio hunts for the 16-bit sync B2 59 in that
-    //    bit stream. Its FIRST match must be the real one, and the 10 bytes
-    //    after it must parse.
-    uint16_t win = 0;
-    int first = -1;
-    for (int i = 0; i < (int) bits.size(); i++) {
-      win = (uint16_t) ((win << 1) | bits[i]);
-      if (i >= 15 && win == 0xB259) { first = i + 1; break; }
+    bool bad = false;
+    for (int which = 0; which < 2 && !bad; which++) {
+      const std::vector<uint8_t> &air = which == 0 ? air_cc : air_sx;
+      const char *name = which == 0 ? "cc1101" : "sx";
+      if (n != 120 && which == 0) { printf("FAIL cc1101 frame length %zu %s\n", n, hex.c_str()); bad = true; break; }
+      std::vector<int> bits = to_bits(air);
+      // a) exactly 1056 bits of 1010... before the sync word, like the remote
+      int pre = preamble_bits(bits);
+      if (pre != 1056) { printf("FAIL %s preamble %d bits %s\n", name, pre, hex.c_str()); bad = true; break; }
+      // b) RX: the CC1101 hunts for 16-bit B2 59, the SX chips for all 32
+      //    bits. The FIRST match must be the real one, and the 10 bytes after
+      //    it must parse back to the captured packet.
+      int first = which == 0 ? find_sync(bits, 0xB259, 16) : find_sync(bits, 0x3A97B259, 32);
+      if (first != (132 + 4) * 8) { printf("FAIL %s sync position %d %s\n", name, first, hex.c_str()); bad = true; break; }
+      std::vector<uint8_t> rx(air.begin() + first / 8, air.begin() + first / 8 + 10);
+      uint8_t b[10];
+      if (!yaml_parse(rx.data(), rx.size(), b) || memcmp(b, exp + 4, 10) != 0) {
+        printf("FAIL %s parse %s\n", name, hex.c_str()); bad = true; break;
+      }
     }
-    if (first != (26 + 106 + 4) * 8) { printf("FAIL sync position %d %s\n", first, hex.c_str()); failed++; continue; }
-    std::vector<uint8_t> pkt(air.begin() + first / 8, air.begin() + first / 8 + 10);
-    uint8_t b[10];
-    if (!yaml_parse(pkt, b) || memcmp(b, exp + 4, 10) != 0) { printf("FAIL parse %s\n", hex.c_str()); failed++; continue; }
+    if (bad) { failed++; continue; }
 
-    // 4. Any single-bit error must be rejected by the CRC.
+    // 3. Any single-bit error must be rejected.
     for (int bit = 0; bit < 80; bit++) {
-      std::vector<uint8_t> bad = pkt;
-      bad[bit / 8] ^= (uint8_t) (0x80 >> (bit % 8));
-      if (yaml_parse(bad, b)) { printf("FAIL crc missed bit %d %s\n", bit, hex.c_str()); failed++; break; }
+      uint8_t flip[10], b[10];
+      memcpy(flip, pkt, 10);
+      flip[bit / 8] ^= (uint8_t) (0x80 >> (bit % 8));
+      if (yaml_parse(flip, 10, b)) { printf("FAIL crc missed bit %d %s\n", bit, hex.c_str()); failed++; break; }
+    }
+  }
+
+  // 4. Noise filter: a packet with a VALID CRC but an impossible channel or
+  //    mode byte (like the "FAD218CF channel 81" that noise produced) must
+  //    be rejected; a short packet too.
+  {
+    uint8_t p[10], b[10];
+    yaml_build(0xFAD218CF, 0xA4 + 81, 0x12, 0x73, 0xF1, p);   // channel 81
+    bool ch_rejected = !yaml_parse(p, 10, b);
+    yaml_build(0x1A2B3C4D, 0xA5, 0x12, 0x40, 0x01, p);        // mode 0x40
+    bool mode_rejected = !yaml_parse(p, 10, b);
+    yaml_build(0x1A2B3C4D, 0xA5, 0x12, 0x73, 0xF1, p);        // a real beep...
+    bool real_ok = yaml_parse(p, 10, b);
+    bool short_rejected = !yaml_parse(p, 9, b);               // ...cut short
+    if (!ch_rejected || !mode_rejected || !real_ok || !short_rejected) {
+      printf("FAIL noise filter (channel %d mode %d real %d short %d)\n", ch_rejected, mode_rejected, real_ok, short_rejected);
+      failed++;
     }
   }
 
@@ -89,6 +140,6 @@ int main(int argc, char **argv) {
             !yaml_parse_id("1A2B3C4Z", id) && !yaml_parse_id("", id);
   if (!ok) { printf("FAIL parse_id\n"); failed++; }
 
-  printf("%d captured packets, %d failures\n", total, failed);
+  printf("%d captured packets x 2 radio framings, %d failures\n", total, failed);
   return failed ? 1 : 0;
 }

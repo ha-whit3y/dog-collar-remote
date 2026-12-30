@@ -39,3 +39,26 @@ jobs:
       - run: pip install pytest-homeassistant-custom-component
       - run: pytest -q -p no:logging
       - run: python3 esphome/test/extract_and_test.py
+
+  # Compile the transmitter firmware once per radio chip, from the real device
+  # file with the packages taken from this checkout (esphome/test/make_builds.py).
+  firmware:
+    name: Firmware (${{ matrix.radio }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        radio: [cc1101, sx127x]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/cache@v4             # PlatformIO toolchains: ~5 min saved per run
+        with:
+          path: ~/.platformio
+          key: platformio-${{ runner.os }}-${{ hashFiles('esphome/jugbow/*.yaml') }}
+          restore-keys: platformio-${{ runner.os }}-
+      - run: pip install esphome           # latest, so the daily run catches ESPHome changes
+      - run: python3 esphome/test/make_builds.py
+      - run: esphome compile esphome/test/build-${{ matrix.radio }}.yaml

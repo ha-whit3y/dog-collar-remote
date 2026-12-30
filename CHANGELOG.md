@@ -1,5 +1,71 @@
 # Changelog
 
+## Firmware 3.1.0 — 2026-12-29
+- **Pin change, both radios: MISO is now D4 (GPIO5) and MOSI is D5 (GPIO6)**,
+  instead of D9 / D10. On one board those two pins never responded, with
+  every wire good; the cause isn't known. An existing build must move the two
+  wires, or set the old pins in its device YAML (see the README).
+- Wiring diagrams redrawn for the new pins.
+- The SX127x package is tested with a Ra-02 and a real collar.
+
+## Firmware 3.0.4 — 2026-12-29
+- **Wire test** sensor: while the radio doesn't answer, shows live which header
+  pins are low, so touching GND to a pad on the radio module shows which XIAO
+  pin it reaches. The board keeps asking the radio and restarts by itself once
+  it answers.
+
+## Firmware 3.0.3 — 2026-12-28
+- Radio boot check: when the radio doesn't answer, searches every combination
+  of header pins for it and reports what each pin is connected to.
+
+## Firmware 3.0.2 — 2026-12-28
+- WiFi back to ESPHome's defaults: removed `power_save_mode: none` (added in
+  1.4.1, suspected of causing the connection drops) and 3.0.1's lower
+  transmit power.
+
+## Firmware 3.0.1 — 2026-12-28
+- **Radio boot check**: waits up to 3 s for the radio to answer before the
+  radio component starts (it used to get one try and then stayed off until a
+  reboot). If there is no answer it looks for swapped SPI wires and an
+  undriven MISO. The result is on the new **Radio check** sensor.
+- SX127x SPI clock lowered from 8 MHz to 1 MHz, for hand-soldered wiring.
+- Example device YAML: WiFi transmit power lowered to 8.5 dBm.
+
+## Integration 2.3.0 — 2026-12-29
+- **Several transmitters, any collar.** The integration is now one entry,
+  "Jugbow Dog Collar Remote", holding transmitters and collars side by side.
+  **Add transmitter** on the integration page adds another ESPHome
+  transmitter (CC1101 or Ra-02); any transmitter can send to any collar.
+- The card gets a **Send through** dropdown when there are two or more
+  transmitters (with each one's radio chip and online / offline). Your pick
+  is remembered per browser; `transmitter:` and `show_transmitter:` card
+  options.
+- `jugbow.press` / `release` / `stop` take an optional `transmitter`
+  (device). A held command is released on the transmitter that is
+  repeating; Stop releases every transmitter.
+- Every transmitter listens: Auto-add from remote and Discovered work near
+  any of them.
+- New per-transmitter **Status** sensor (online / offline, radio chip).
+- Existing 2.x entries are migrated in place on start-up; collars, entity
+  IDs and dashboards are unchanged.
+
+## Firmware 3.0.0 / integration 2.2.0 — 2026-12-27
+- **More radio chips.** The transmitter firmware is now a shared core plus one
+  package per radio, and your device YAML picks the radio on one line:
+  `radio-cc1101` (TI CC1101, tested) or `radio-sx127x` (SX1276/77/78, e.g.
+  Ra-01/Ra-02, RFM95/96/98). The SX127x sends the collar's long preamble and
+  full 4-byte sync word itself.
+- The device YAML pulls the firmware from this repository as ESPHome packages,
+  so a fix reaches every board with a re-install.
+- Noise filter: a heard packet only counts if its CRC matches and its channel
+  (1-8) and command byte are real; radio noise no longer shows up as a new
+  collar (firmware and integration both check).
+- New "Radio" diagnostic sensor; the integration shows the chip as the
+  transmitter's model ("ESP32 + SX127x transmitter").
+- Radio self-test button for both chips.
+- CI compiles the firmware for both radios; the protocol tests now cover
+  both the CC1101 and the SX framing.
+
 ## 2.1.1 — 2026-12-20
 - The **Learn from remote** button is now called **Auto-add from remote**.
 - MIT license.

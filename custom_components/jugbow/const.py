@@ -12,10 +12,15 @@ from typing import Final
 #  Identity
 # -----------------------------------------------------------------------------
 DOMAIN: Final = "jugbow"            # folder name, service prefix, entity platform
-VERSION: Final = "2.1.1"            # keep in step with manifest.json
+VERSION: Final = "2.3.0"            # keep in step with manifest.json
 
-# The one kind of sub-entry this integration has: a collar under a transmitter.
+# Since 2.3 the integration has ONE config entry ("Jugbow Dog Collar Remote")
+# holding two kinds of sub-entry: transmitters and collars. Any transmitter
+# can send to any collar.
+SUBENTRY_TRANSMITTER: Final = "transmitter"
 SUBENTRY_COLLAR: Final = "collar"
+# Title of the one config entry.
+ENTRY_TITLE: Final = "Jugbow Dog Collar Remote"
 # A second sub-entry type, only so the integration page gets a
 # "Auto-add from remote" button next to "Add collar". Its flow never creates a
 # "learn" sub-entry: it adds a normal collar sub-entry and finishes.
@@ -24,7 +29,7 @@ SUBENTRY_LEARN: Final = "learn"
 LEARN_TIMEOUT: Final = 60
 
 # -----------------------------------------------------------------------------
-#  Transmitter (main config entry) data keys
+#  Transmitter (sub-entry) data keys
 # -----------------------------------------------------------------------------
 # The ESPHome node name of the transmitter, with "-" turned into "_", e.g.
 # "jugbow_transmitter". HA registers the firmware's API actions as
@@ -37,6 +42,9 @@ CONF_ESPHOME_ENTRY: Final = "esphome_entry_id"
 
 # Name of the firmware's learn-mode text sensor, as the ESPHome YAML names it.
 HEARD_SENSOR_NAME: Final = "Heard packet"
+# Firmware 3.0+: diagnostic text sensor naming the radio chip it was built
+# for (CC1101 or SX127x). Shown as the transmitter's model.
+RADIO_SENSOR_NAME: Final = "Radio"
 
 # -----------------------------------------------------------------------------
 #  Collar (sub-entry) data keys
@@ -77,6 +85,9 @@ SERVICE_RELEASE: Final = "release"  # button up: stop repeating
 SERVICE_STOP: Final = "stop"        # interrupt the collar (sends Beep 1)
 
 ATTR_COLLAR: Final = "collar"       # device ID of a collar (what the card sends)
+# Device ID of the transmitter to send through (optional; the card's
+# transmitter dropdown). Left out: the first transmitter, by name.
+ATTR_TRANSMITTER: Final = "transmitter"
 ATTR_MODE: Final = "mode"
 ATTR_LEVEL: Final = "level"
 ATTR_HOLD: Final = "hold"
@@ -94,3 +105,5 @@ EVENT_SENT: Final = f"{DOMAIN}_sent"
 
 # Dispatcher signal: "this collar's data changed" (formatted with subentry ID).
 SIGNAL_COLLAR_UPDATED: Final = f"{DOMAIN}_collar_updated_{{}}"
+# Dispatcher signal: "this transmitter's status changed" (subentry ID).
+SIGNAL_TRANSMITTER_UPDATED: Final = f"{DOMAIN}_transmitter_updated_{{}}"

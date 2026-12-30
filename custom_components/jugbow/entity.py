@@ -1,8 +1,12 @@
 """Base class shared by every collar entity (numbers, buttons, sensor).
 
 Each collar is its own DEVICE in Home Assistant, named after the collar, with
-the remote ID and channel as its model line, hanging off the transmitter
-device. All of a collar's entities share that device.
+the remote ID and channel as its model line. All of a collar's entities share
+that device. (Collars aren't "connected via" a transmitter: since 2.3 any
+transmitter can send to any collar.)
+
+Each transmitter is a device too, with one entity of its own (sensor.py,
+"Status"), which tells the card which transmitters there are.
 """
 
 from __future__ import annotations
@@ -38,7 +42,6 @@ class CollarEntity(Entity):
             # Second line on the device page: the remote ID and channel.
             model=f"{collar.remote_id} · channel {collar.channel}",
             sw_version=VERSION,
-            via_device=(DOMAIN, hub.entry.entry_id),
         )
 
     async def async_added_to_hass(self) -> None:
