@@ -29,7 +29,7 @@ This repository has three parts:
   Ra-02), added on the integration page (**Add transmitter**). You can have
   several, e.g. one in the house and one in the workshop, each with either
   radio. **Any transmitter can send to any collar**; the card has a
-  "Send through" dropdown when there's more than one.
+  "Send through" menu to pick one.
 * **Each collar** is a sub-entry: a name, the remote ID and channel it obeys,
   and its own **safety limits** (allow shock, max shock level, longest hold).
   The limits are enforced by the integration before anything is sent; the
@@ -167,13 +167,12 @@ type: custom:jugbow-remote-card
 title: Trainer remote
 collar: Rex          # collar shown first (the card remembers your last pick)
 transmitter: Workshop  # transmitter selected first (also remembered)
-show_transmitter: true # show the transmitter dropdown even with only one
+show_transmitter: false # hide the "Send through" menu (shown by default)
 ```
 
 The card finds every collar and transmitter by itself. It shows a collar
-dropdown (name, with remote ID and channel underneath), a **Send through**
-dropdown when you have two or more transmitters (each with its radio chip and
-online / offline), a dial per command (beep 1–8, vibrate 1–16, shock 1–that
+menu (name, with remote ID and channel underneath), a **Send through** menu
+of your transmitters (each with its radio chip and online / offline), a dial per command (beep 1–8, vibrate 1–16, shock 1–that
 collar's limit), press-and-hold buttons and STOP.
 
 ## Entities per collar

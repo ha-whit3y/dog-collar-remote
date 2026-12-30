@@ -9,13 +9,14 @@
  *     title: Trainer remote      # header text
  *     collar: Rex                # collar selected when the card first loads
  *     transmitter: Kitchen       # transmitter selected when the card first loads
- *     show_transmitter: true     # show the transmitter dropdown even with only one
+ *     show_transmitter: false    # hide the "Send through" menu (shown by default)
  *
  * What it shows (layout "E" from the design canvas):
- *   - a dropdown of every collar: its NAME, with "REMOTEID · channel N" under it
- *   - with two or more transmitters, a "Send through" dropdown: any
- *     transmitter can send to any collar, so pick the one nearest the dog.
- *     Each shows its radio chip and whether it's online.
+ *   - a menu of every collar: its NAME, with "REMOTEID · channel N" under it
+ *   - a "Send through" menu of every transmitter: any transmitter can send to
+ *     any collar, so pick the one nearest the dog. Each shows its radio chip
+ *     and whether it's online.
+ *     Both menus are the card's own (see _picker), not the browser's <select>.
  *   - Beep / Vibrate / Shock side by side, each with its OWN dial and − / +
  *     (beep 1–8, vibrate 1–16, shock 1–that collar's Max shock level)
  *   - a big round button per command that works like the real remote:
@@ -39,7 +40,7 @@
  * No build step and no external libraries: plain Web Components.
  */
 
-const CARD_VERSION = "2.3.0";
+const CARD_VERSION = "2.3.1";
 
 // The three commands, in display order, with their look.
 const MODES = [
@@ -58,6 +59,7 @@ const ICONS = {
   lock:
     '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
+  check: '<path d="m5 12 5 5 9-10"/>',
   tower:
     '<path d="M12 12v10"/><path d="M8.5 8.5a5 5 0 0 1 7 0"/><path d="M5.5 5.5a9 9 0 0 1 13 0"/><circle cx="12" cy="12" r="1.5"/>',
 };
@@ -94,6 +96,7 @@ class JugbowRemoteCard extends HTMLElement {
     this._held = null;          // {deviceId, txId, mode} while a big button is held down
     this._pendingLevel = {};    // mode -> level we just set, until HA confirms it
     this._errorTimer = null;
+    this._menu = null;          // the open menu: {close(), refresh()}, or null
   }
 
   // ---- Lovelace API ---------------------------------------------------------
@@ -190,6 +193,10 @@ class JugbowRemoteCard extends HTMLElement {
   }
 
   _build(collars, cur, txs, tx) {
+    // The buttons are about to be replaced. If one is being held, its "finger
+    // up" would never arrive, so stop the repeat now.
+    this._releaseHeld();
+    this._menu = null;                        // its elements go away too
     const root = this.shadowRoot;
     root.innerHTML = `<style>${STYLE}</style>`;
     const card = document.createElement("ha-card");
@@ -215,61 +222,49 @@ class JugbowRemoteCard extends HTMLElement {
       return;
     }
 
-    // Collar dropdown: a native <select> (keyboard + screen reader friendly),
-    // styled as a two-line box; the second line sits under the name.
-    const pickBox = el("label", "picker");
-    const names = el("span", "picker-text");
-    const sel = document.createElement("select");
-    sel.setAttribute("aria-label", "Collar");
-    collars.forEach((c) => {
-      const o = document.createElement("option");
-      o.value = c.device_id;
-      o.textContent = c.collar_name;
-      if (c.device_id === cur.device_id) o.selected = true;
-      sel.appendChild(o);
-    });
-    sel.addEventListener("change", () => {
-      this._selected = sel.value;
-      this._pendingLevel = {};
-      lsSet(LS_KEY, sel.value);
-      this._render();
-    });
-    names.appendChild(el("span", "picker-name", cur.collar_name));
-    names.appendChild(el("span", "picker-sub", `${cur.remote_id} · channel ${cur.channel}`));
-    pickBox.appendChild(names);
-    pickBox.appendChild(svg(ICONS.chevron, 20, "picker-chev"));
-    pickBox.appendChild(sel); // invisible, on top: the whole box opens it
-    wrap.appendChild(pickBox);
+    // Collar menu: name, with the remote ID and channel under it.
+    wrap.appendChild(
+      this._picker({
+        label: "Collar",
+        items: () =>
+          this._collars().map((c) => ({
+            id: c.device_id,
+            name: c.collar_name,
+            sub: `${c.remote_id} · channel ${c.channel}`,
+          })),
+        selected: () => this._selected,
+        choose: (id) => {
+          this._selected = id;
+          this._pendingLevel = {};
+          lsSet(LS_KEY, id);
+        },
+      }).box
+    );
 
-    // Transmitter dropdown ("Send through"): only when there is a choice to
-    // make (two or more), or when the card config asks for it.
-    this._txSub = null;
-    if (tx && (txs.length > 1 || this._config.show_transmitter)) {
-      const txBox = el("label", "picker picker-tx");
-      txBox.appendChild(svg(ICONS.tower, 20, "picker-icon"));
-      const txText = el("span", "picker-text");
-      const txSel = document.createElement("select");
-      txSel.setAttribute("aria-label", "Transmitter");
-      txs.forEach((t) => {
-        const o = document.createElement("option");
-        o.value = t.device_id;
-        o.textContent = t.online ? t.transmitter_name : `${t.transmitter_name} (offline)`;
-        if (t.device_id === tx.device_id) o.selected = true;
-        txSel.appendChild(o);
+    // Transmitter menu ("Send through"). Always shown, so you can see what
+    // sends and whether it's online, unless the card says show_transmitter: false.
+    this._txPicker = null;
+    if (tx && this._config.show_transmitter !== false) {
+      this._txPicker = this._picker({
+        label: "Send through",
+        over: "Send through",
+        icon: ICONS.tower,
+        cls: "picker-tx",
+        items: () =>
+          this._transmitters().map((t) => ({
+            id: t.device_id,
+            name: t.transmitter_name,
+            // Radio chip + online / offline, e.g. "SX127x · online"
+            sub: [t.radio, t.online ? "online" : "offline"].filter(Boolean).join(" · "),
+            bad: !t.online,
+          })),
+        selected: () => this._selectedTx,
+        choose: (id) => {
+          this._selectedTx = id;
+          lsSet(LS_TX_KEY, id);
+        },
       });
-      txSel.addEventListener("change", () => {
-        this._selectedTx = txSel.value;
-        lsSet(LS_TX_KEY, txSel.value);
-        this._render();
-      });
-      txText.appendChild(el("span", "picker-over", "Send through"));
-      txText.appendChild(el("span", "picker-name picker-name-tx", tx.transmitter_name));
-      this._txSub = el("span", "picker-sub", "");
-      txText.appendChild(this._txSub);
-      txBox.appendChild(txText);
-      txBox.appendChild(svg(ICONS.chevron, 20, "picker-chev"));
-      txBox.appendChild(txSel);
-      wrap.appendChild(txBox);
+      wrap.appendChild(this._txPicker.box);
     }
 
     // Three command columns
@@ -342,14 +337,163 @@ class JugbowRemoteCard extends HTMLElement {
     wrap.appendChild(foot);
   }
 
+  /**
+   * One of the card's own menus: a two-line button that opens a list under it.
+   *
+   *   opts.label     name for screen readers
+   *   opts.over      small caption above the name (optional)
+   *   opts.icon/cls  icon and extra CSS class (optional)
+   *   opts.items()   -> [{id, name, sub, bad}]   (bad = show `sub` in red)
+   *   opts.selected() -> id of the current one
+   *   opts.choose(id) remember a new choice; the card redraws afterwards
+   *
+   * Works by touch, mouse and keyboard (arrows, Home/End, Enter/Space, Esc),
+   * following the usual "listbox" pattern for screen readers.
+   *
+   * SAFETY: while a list is open, a see-through sheet covers the card, so
+   * tapping beside the list only closes it and can never land on Shock or
+   * another command. STOP stays above the sheet and always works.
+   */
+  _picker(opts) {
+    const box = el("div", `picker-wrap ${opts.cls || ""}`);
+    const btn = el("button", "picker");
+    btn.type = "button";
+    btn.setAttribute("aria-haspopup", "listbox");
+    btn.setAttribute("aria-expanded", "false");
+    if (opts.icon) btn.appendChild(svg(opts.icon, 20, "picker-icon"));
+    const text = el("span", "picker-text");
+    if (opts.over) text.appendChild(el("span", "picker-over", opts.over));
+    const name = el("span", "picker-name", "");
+    const sub = el("span", "picker-sub", "");
+    text.appendChild(name);
+    text.appendChild(sub);
+    btn.appendChild(text);
+    btn.appendChild(svg(ICONS.chevron, 20, "picker-chev"));
+    box.appendChild(btn);
+
+    let list = null;      // the open list, else null
+    let sheet = null;     // the see-through sheet behind it
+    let rows = [];        // [{item, row, sub}]
+    let active = 0;       // highlighted row
+
+    // Button text = the current choice.
+    const refresh = () => {
+      const items = opts.items();
+      const cur = items.find((i) => i.id === opts.selected()) || items[0];
+      if (cur) {
+        name.textContent = cur.name;
+        sub.textContent = cur.sub;
+        sub.classList.toggle("offline", !!cur.bad);
+        btn.setAttribute("aria-label", `${opts.label}: ${cur.name}, ${cur.sub}`);
+      }
+      // Keep an open list's second lines current as well.
+      rows.forEach((r) => {
+        const now = items.find((i) => i.id === r.item.id);
+        if (!now) return;
+        r.sub.textContent = now.sub;
+        r.sub.classList.toggle("offline", !!now.bad);
+      });
+    };
+
+    const highlight = (i) => {
+      active = Math.max(0, Math.min(i, rows.length - 1));
+      rows.forEach((r, n) => r.row.classList.toggle("active", n === active));
+      const r = rows[active];
+      if (!r) return;
+      list.setAttribute("aria-activedescendant", r.row.id);
+      if (r.row.scrollIntoView) r.row.scrollIntoView({ block: "nearest" });
+    };
+
+    const close = (refocus) => {
+      if (!list) return;
+      list.remove();
+      sheet.remove();
+      list = sheet = null;
+      rows = [];
+      btn.setAttribute("aria-expanded", "false");
+      box.classList.remove("open");
+      this._menu = null;
+      if (refocus) btn.focus();
+    };
+
+    const pick = (item) => {
+      const changed = item.id !== opts.selected();
+      close(true);
+      if (!changed) return;
+      opts.choose(item.id);
+      this._render();                          // redraws the card...
+      const again = this.shadowRoot.querySelector(`[data-menu="${opts.label}"]`);
+      if (again) again.focus();                // ...so put the focus back
+    };
+
+    const open = () => {
+      if (this._menu) this._menu.close(false); // only one menu at a time
+      sheet = el("div", "sheet");
+      // "click", not "pointerdown": the sheet must still be there when the
+      // finger lifts, or that tap could reach the button underneath.
+      sheet.addEventListener("click", () => close(true));
+      list = el("div", "menu");
+      list.setAttribute("role", "listbox");
+      list.setAttribute("aria-label", opts.label);
+      list.tabIndex = -1;
+      rows = opts.items().map((item, i) => {
+        const row = el("div", "option");
+        row.id = `opt-${opts.label.replace(/\W/g, "")}-${i}`;
+        row.setAttribute("role", "option");
+        const on = item.id === opts.selected();
+        row.setAttribute("aria-selected", String(on));
+        const t = el("span", "picker-text");
+        t.appendChild(el("span", "option-name", item.name));
+        const s2 = el("span", item.bad ? "picker-sub offline" : "picker-sub", item.sub);
+        t.appendChild(s2);
+        row.appendChild(t);
+        if (on) row.appendChild(svg(ICONS.check, 20, "option-check"));
+        row.addEventListener("click", () => pick(item));
+        row.addEventListener("pointermove", () => highlight(i));
+        list.appendChild(row);
+        return { item, row, sub: s2 };
+      });
+      list.addEventListener("keydown", (e) => {
+        const act = {
+          ArrowDown: () => highlight(active + 1),
+          ArrowUp: () => highlight(active - 1),
+          Home: () => highlight(0),
+          End: () => highlight(rows.length - 1),
+          Enter: () => pick(rows[active].item),
+          " ": () => pick(rows[active].item),
+          Escape: () => close(true),
+        }[e.key];
+        if (e.key === "Tab") close(true);      // carry on from the button
+        if (!act) return;
+        e.preventDefault();
+        e.stopPropagation();                   // e.g. Esc shouldn't close a dialog too
+        act();
+      });
+      box.appendChild(sheet);
+      box.appendChild(list);
+      box.classList.add("open");
+      btn.setAttribute("aria-expanded", "true");
+      this._menu = { close };
+      highlight(Math.max(0, rows.findIndex((r) => r.item.id === opts.selected())));
+      list.focus({ preventScroll: true });
+    };
+
+    btn.dataset.menu = opts.label;
+    btn.addEventListener("click", () => (list ? close(true) : open()));
+    btn.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      if (!list) open();
+    });
+    refresh();
+    return { box, refresh };
+  }
+
   /** Refresh numbers, rings and footer without touching the DOM structure. */
   _update(cur, txs, tx) {
     if (!this._cols) return;
-    if (this._txSub && tx) {
-      // Radio chip + online, kept live (it changes without a rebuild).
-      this._txSub.textContent = [tx.radio, tx.online ? "online" : "offline"].filter(Boolean).join(" · ");
-      this._txSub.classList.toggle("offline", !tx.online);
-    }
+    // Radio chip + online / offline, kept live (they change without a rebuild).
+    if (this._txPicker) this._txPicker.refresh();
     MODES.forEach((m) => {
       const c = this._cols[m.key];
       const max = (cur.level_max && cur.level_max[m.key]) || 1;
@@ -426,14 +570,7 @@ class JugbowRemoteCard extends HTMLElement {
     };
     const up = () => {
       btn.classList.remove("pressed");
-      if (!this._held) return;
-      const held = this._held;
-      this._held = null;
-      const data = { collar: held.deviceId };
-      if (held.txId) data.transmitter = held.txId;
-      this._hass
-        .callService("jugbow", "release", data)
-        .catch((e) => this._showError(e));
+      this._releaseHeld();
     };
     btn.addEventListener("pointerdown", down);
     btn.addEventListener("pointerup", up);
@@ -446,6 +583,18 @@ class JugbowRemoteCard extends HTMLElement {
     btn.addEventListener("keyup", (e) => {
       if (e.key === " " || e.key === "Enter") up();
     });
+  }
+
+  /** Stop repeating, if a button is being held: tell the transmitter that sends. */
+  _releaseHeld() {
+    if (!this._held) return;
+    const held = this._held;
+    this._held = null;
+    const data = { collar: held.deviceId };
+    if (held.txId) data.transmitter = held.txId;
+    this._hass
+      .callService("jugbow", "release", data)
+      .catch((e) => this._showError(e));
   }
 
   /** Call jugbow.<service> for the selected collar, through the selected transmitter. */
@@ -501,25 +650,42 @@ const STYLE = `
   .title { margin: 0; font-size: 18px; font-weight: 600; flex: 1; }
   .empty { margin: 0; color: #CBD2D9; font-size: 14px; line-height: 1.5; }
 
+  /* The card's own menus: a button, and a list that opens under it. */
+  .picker-wrap { position: relative; }
   .picker {
-    position: relative; display: flex; align-items: center; gap: 12px;
+    width: 100%; display: flex; align-items: center; gap: 12px; text-align: left;
     min-height: 64px; padding: 10px 16px; box-sizing: border-box;
     border: 1px solid #3B4654; border-radius: 16px; background: #2B3440; cursor: pointer;
+    color: inherit; font: inherit; -webkit-tap-highlight-color: transparent;
   }
-  .picker:focus-within { outline: 2px solid #93C5FD; outline-offset: 2px; }
+  .picker:hover { background: #313B48; }
+  .picker-wrap.open .picker { position: relative; z-index: 3; border-color: #93C5FD; }
+  .picker-wrap.open .picker-chev { transform: rotate(180deg); }
+  .menu {
+    position: absolute; z-index: 4; left: 0; right: 0; top: calc(100% + 6px);
+    max-height: 296px; overflow-y: auto; overscroll-behavior: contain;
+    padding: 6px; box-sizing: border-box; outline: none;
+    background: #2B3440; border: 1px solid #4B5563; border-radius: 16px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  }
+  .option {
+    display: flex; align-items: center; gap: 12px; min-height: 52px;
+    padding: 8px 12px; box-sizing: border-box; border-radius: 11px; cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .option.active { background: #3B4654; }
+  .option-name { font-size: 16px; font-weight: 600; overflow-wrap: anywhere; }
+  .option-check { color: #5EEAD4; display: flex; }
+  /* See-through sheet behind an open menu: a tap beside it only closes it. */
+  .sheet { position: fixed; inset: 0; z-index: 2; }
   .picker-text { flex: 1; display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .picker-name { font-size: 17px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .picker-sub { font-size: 13px; color: #CBD2D9; }
-  .picker-chev { color: #CBD2D9; display: flex; }
-  .picker-tx { min-height: 56px; }
+  .picker-chev { color: #CBD2D9; display: flex; transition: transform 120ms ease; }
   .picker-icon { color: #CBD2D9; display: flex; }
   .picker-over { font-size: 11px; color: #9AA4AF; text-transform: uppercase; letter-spacing: 0.06em; }
-  .picker-name-tx { font-size: 15px; }
+  .picker-tx .picker-name { font-size: 15px; }
   .picker-sub.offline { color: #FCA5A5; }
-  .picker select {
-    position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0;
-    cursor: pointer; font-size: 16px;
-  }
 
   .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
   .col { display: flex; flex-direction: column; align-items: center; gap: 10px; }
@@ -559,6 +725,7 @@ const STYLE = `
 
   .hint { margin: 0; font-size: 13px; color: #CBD2D9; text-align: center; line-height: 1.45; }
   .stop {
+    position: relative; z-index: 3;   /* above the sheet: STOP always works */
     min-height: 56px; border: none; border-radius: 14px; background: #DC2626;
     color: #FFFFFF; font-size: 17px; font-weight: 700; cursor: pointer; letter-spacing: 0.04em;
   }
@@ -569,7 +736,7 @@ const STYLE = `
     font-size: 13px; color: #CBD2D9; border-top: 1px solid #2E3845; padding-top: 12px;
   }
   .last { flex: 1; min-width: 0; }
-  @media (prefers-reduced-motion: reduce) { .big { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .big, .picker-chev { transition: none; } }
 `;
 
 customElements.define("jugbow-remote-card", JugbowRemoteCard);

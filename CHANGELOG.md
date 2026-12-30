@@ -1,5 +1,13 @@
 # Changelog
 
+## Integration 2.3.1 — 2026-12-30
+- The card's **Send through** menu is always shown, also with one transmitter
+  (`show_transmitter: false` hides it).
+- The collar and transmitter menus are now the card's own instead of the
+  browser's. While one is open, tapping beside it only closes it and can't hit
+  a command button; STOP keeps working.
+- If the card redraws while a command is held, the repeat is stopped.
+
 ## Firmware 3.1.0 — 2026-12-29
 - **Pin change, both radios: MISO is now D4 (GPIO5) and MOSI is D5 (GPIO6)**,
   instead of D9 / D10. On one board those two pins never responded, with

@@ -12,7 +12,7 @@ from typing import Final
 #  Identity
 # -----------------------------------------------------------------------------
 DOMAIN: Final = "jugbow"            # folder name, service prefix, entity platform
-VERSION: Final = "2.3.0"            # keep in step with manifest.json
+VERSION: Final = "2.3.1"            # keep in step with manifest.json
 
 # Since 2.3 the integration has ONE config entry ("Jugbow Dog Collar Remote")
 # holding two kinds of sub-entry: transmitters and collars. Any transmitter
