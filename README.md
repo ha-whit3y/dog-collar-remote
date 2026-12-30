@@ -240,12 +240,19 @@ transmitter's name).
 The project was renamed in 3.0. Home Assistant can't rename an integration, so
 3.0 installs as a new one and moves your setup over:
 
+**Don't uninstall the old version first.** HACS can't update across the rename,
+and its "Delete and uninstall" would delete your collars before they are moved.
+
 1. Make a Home Assistant backup.
-2. Update in HACS and restart Home Assistant.
+2. Download the source of the latest
+   [release](https://github.com/ha-whit3y/dog-collar-remote/releases), copy its
+   `custom_components/dog_collar_remote` folder into your own
+   `custom_components` folder, next to the old `jugbow` one, and restart.
 3. **Settings → Devices & services → Add integration → Dog Collar Remote.** It
    finds your old setup and offers to move it: transmitters, collars, names and
    safety limits. Each remote ID becomes a virtual transmitter with its collars
-   under it. The old entry is removed.
+   under it. The old entry is removed. Now, in HACS, uninstall the old version
+   (this removes the `jugbow` folder), install Dog Collar Remote, and restart.
 4. In automations and scripts, change `jugbow.press`, `jugbow.release` and
    `jugbow.stop` to `dog_collar_remote.…`, and the event `jugbow_sent` to
    `dog_collar_remote_sent`. Device IDs change too, so pick the collar again.
@@ -254,7 +261,7 @@ The project was renamed in 3.0. Home Assistant can't rename an integration, so
 6. In each transmitter's ESPHome YAML, change the package `url` to
    `https://github.com/ha-whit3y/dog-collar-remote` and the file paths from
    `esphome/jugbow/` to `esphome/dog-collar-remote/`, then install.
-7. If a `custom_components/jugbow` folder is left over, delete it.
+   To rename the ESPHome device too, restart Home Assistant after installing.
 
 ## Tests
 

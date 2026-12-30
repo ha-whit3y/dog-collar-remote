@@ -7,7 +7,8 @@ Remote). The same collars are sold under several brand names, and support for
 other models is planned.
 
 **Breaking:** the integration's internal name changed from `jugbow` to
-`dog_collar_remote`. Add the new integration after updating: it moves your
+`dog_collar_remote`. HACS can't update across that, so follow "Upgrading" in the
+README and don't uninstall first. Adding the new integration moves your
 transmitters, collars and safety limits over and removes the old entry. See
 "Upgrading" in the README for automations and ESPHome files.
 
