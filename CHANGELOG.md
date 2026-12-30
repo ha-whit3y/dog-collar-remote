@@ -1,5 +1,11 @@
 # Changelog
 
+## Firmware 3.0.4 — 2026-12-29 (branch `multi-radio`, not released)
+- **Wire test** sensor: while the radio doesn't answer, shows live which header
+  pins are low, so touching GND to a pad on the radio module shows which XIAO
+  pin it reaches. The board keeps asking the radio and restarts by itself once
+  it answers.
+
 ## Firmware 3.0.3 — 2026-12-28 (branch `multi-radio`, not released)
 - Radio boot check: when the radio doesn't answer, searches every combination
   of header pins for it and reports what each pin is connected to.

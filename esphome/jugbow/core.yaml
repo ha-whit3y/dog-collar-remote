@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.3, shared core
+#  esphome/jugbow/core.yaml — jugbow-ha firmware v3.0.4, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -69,7 +69,7 @@ esphome:
   friendly_name: ${friendly_name}
   project:
     name: "ha-whit3y.jugbow-ha"
-    version: "3.0.3"
+    version: "3.0.4"
   on_boot:
     # ---- Radio boot check ---------------------------------------------------
     # Runs BEFORE the SPI bus and the radio component start (they are at
@@ -187,6 +187,7 @@ esphome:
             }
             for (int q : {clk, miso, mosi, cs}) gpio_reset_pin((gpio_num_t) q);   // hand over to the SPI driver
             id(g_radio_check) = msg;
+            id(g_radio_ok) = alive;
             ESP_LOGI("jugbow", "Radio check: %s", msg);
     # Late in boot, after the radio is configured: apply the saved frequency
     # trim (the radio package's radio_retune also starts it listening).
@@ -299,6 +300,9 @@ globals:
     initial_value: "0"
   - id: g_pkt            # the 10 command bytes tx_once built for radio_send
     type: std::array<uint8_t, 10>
+  - id: g_radio_ok       # did the radio answer the boot check?
+    type: bool
+    initial_value: "true"
   - id: g_radio_check    # result of the radio boot check, for "Radio check"
     type: std::string
   - id: g_tx_error       # radio_send's result: "" = sent, else a short reason
@@ -544,9 +548,95 @@ script:
           id(heard_packet).publish_state(heard);
 
 # -----------------------------------------------------------------------------
+#  Live wire test: runs ONLY while the radio has not answered.
+#
+#  Every 0.3 s all 11 header pins are made inputs with a weak pull-up, and the
+#  ones that read low are listed on the "Wire test" sensor. So: touch a GND wire
+#  to a pad ON THE RADIO MODULE, and the XIAO pin that pad really reaches shows
+#  up. Nothing is driven while you do this, so touching GND is safe.
+#
+#  Every 3 s it also asks the radio for its version again. As soon as the radio
+#  answers, the board restarts by itself and starts up normally.
+# -----------------------------------------------------------------------------
+interval:
+  - interval: 300ms
+    then:
+      - lambda: |-
+          if (id(g_radio_ok)) return;                 // radio works: nothing to do
+          static const int HDR[11] = {1, 2, 3, 4, 5, 6, 43, 44, 7, 8, 9};      // D0..D10
+          static uint32_t last_try = 0;
+          static std::string last_text;
+          auto num = [](const char *t) -> int { return strlen(t) > 4 ? atoi(t + 4) : -1; };
+          auto in_up = [](int p) {
+            gpio_reset_pin((gpio_num_t) p);
+            gpio_set_direction((gpio_num_t) p, GPIO_MODE_INPUT);
+            gpio_set_pull_mode((gpio_num_t) p, GPIO_PULLUP_ONLY);
+          };
+
+          // ---- 1. Which pins are low right now? ----
+          for (int p : HDR) in_up(p);
+          delayMicroseconds(500);
+          std::string low;
+          for (int k = 0; k < 11; k++)
+            if (gpio_get_level((gpio_num_t) HDR[k]) == 0) low += (low.empty() ? "D" : " D") + to_string(k);
+          std::string text = low.empty() ? std::string("No pin is low") : "Low: " + low;
+          if (text != last_text) {                    // publish changes only
+            last_text = text;
+            id(wire_test).publish_state(text);
+          }
+
+          // ---- 2. Every 3 s: does the radio answer now? ----
+          if (millis() - last_try < 3000) return;
+          last_try = millis();
+          const int clk = num("${radio_clk_pin}"), miso = num("${radio_miso_pin}");
+          const int mosi = num("${radio_mosi_pin}"), cs = num("${radio_cs_pin}");
+          const uint8_t good[] = {${radio_probe_ok}};
+          // A pin touching GND must not be driven high: skip this round.
+          for (int p : {clk, mosi, cs}) if (gpio_get_level((gpio_num_t) p) == 0) return;
+          auto out = [](int p, int level) {
+            gpio_set_drive_capability((gpio_num_t) p, GPIO_DRIVE_CAP_0);       // about 5 mA
+            gpio_set_level((gpio_num_t) p, level);
+            gpio_set_direction((gpio_num_t) p, GPIO_MODE_OUTPUT);
+          };
+          int hits = 0;
+          uint8_t v = 0;
+          for (int n = 0; n < 3; n++) {
+            out(cs, 1); out(clk, 0); out(mosi, 0);
+            delayMicroseconds(50);
+            gpio_set_level((gpio_num_t) cs, 0);
+            delayMicroseconds(200);
+            uint16_t tx = (uint16_t) (${radio_probe_cmd}) << 8, rx = 0;
+            for (int i = 15; i >= 0; i--) {
+              gpio_set_level((gpio_num_t) mosi, (tx >> i) & 1);
+              delayMicroseconds(10);
+              gpio_set_level((gpio_num_t) clk, 1);
+              rx = (rx << 1) | gpio_get_level((gpio_num_t) miso);
+              delayMicroseconds(10);
+              gpio_set_level((gpio_num_t) clk, 0);
+            }
+            gpio_set_level((gpio_num_t) cs, 1);
+            v = rx & 0xFF;
+            for (uint8_t g : good) if (v == g) hits++;
+          }
+          for (int p : {clk, miso, mosi, cs}) in_up(p);
+          if (hits == 3) {
+            ESP_LOGI("jugbow", "The radio answers now (0x%02X): restarting", v);
+            id(wire_test).publish_state("Radio found, restarting");
+            App.safe_reboot();
+          }
+
+# -----------------------------------------------------------------------------
 #  Text sensors
 # -----------------------------------------------------------------------------
 text_sensor:
+  # ---- Live wire test (only active while the radio doesn't answer) ----
+  - platform: template
+    id: wire_test
+    name: Wire test
+    icon: mdi:cable-data
+    entity_category: diagnostic
+    update_interval: never
+
   # ---- Status ----
   - platform: template
     id: last_sent
