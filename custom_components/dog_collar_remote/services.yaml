@@ -1,6 +1,6 @@
 # Services the integration adds. `collar` is a collar DEVICE (each collar is
-# its own device). `transmitter` (optional) is a transmitter DEVICE: which one
-# sends. Any transmitter can reach any collar. The card uses press + release so that
+# its own device). `transmitter` (optional) is a PHYSICAL transmitter DEVICE:
+# which one sends. Any of them can reach any collar. The card uses press + release so that
 # holding a button repeats like the real remote; automations can use them too.
 
 press:

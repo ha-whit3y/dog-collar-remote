@@ -1,11 +1,11 @@
 """Base class shared by every collar entity (numbers, buttons, sensor).
 
 Each collar is its own DEVICE in Home Assistant, named after the collar, with
-the remote ID and channel as its model line. All of a collar's entities share
-that device. (Collars aren't "connected via" a transmitter: since 2.3 any
-transmitter can send to any collar.)
+its model and channel as its model line. All of a collar's entities share that
+device. It is "connected via" its VIRTUAL transmitter (the handheld remote
+being reproduced), never via a physical one: any of those can send to it.
 
-Each transmitter is a device too, with one entity of its own (sensor.py,
+Each physical transmitter is a device too, with one entity of its own (sensor.py,
 "Status"), which tells the card which transmitters there are.
 """
 
@@ -16,7 +16,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.dispatcher import async_dispatcher_connect, async_dispatcher_send
 from homeassistant.helpers.entity import Entity
 
-from .const import DOMAIN, SIGNAL_COLLAR_UPDATED, VERSION
+from .const import DOMAIN, SIGNAL_COLLAR_UPDATED
 from .hub import Collar, Hub
 
 
@@ -35,14 +35,8 @@ class CollarEntity(Entity):
         self.collar = collar
         # Unique per collar + role; survives renames and restarts.
         self._attr_unique_id = f"{collar.subentry_id}_{self.role}"
-        self._attr_device_info = DeviceInfo(
-            identifiers={(DOMAIN, collar.subentry_id)},
-            name=collar.name,
-            manufacturer="Jugbow",
-            # Second line on the device page: the remote ID and channel.
-            model=f"{collar.remote_id} · channel {collar.channel}",
-            sw_version=VERSION,
-        )
+        # The device itself is made in __init__.py; this joins it.
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, collar.subentry_id)})
 
     async def async_added_to_hass(self) -> None:
         """Register with the collar and follow its updates."""

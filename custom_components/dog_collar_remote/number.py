@@ -13,7 +13,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import DogCollarRemoteConfigEntry
-from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE, MODES, SIGNAL_COLLAR_UPDATED
+from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE, SIGNAL_COLLAR_UPDATED
 from .entity import CollarEntity
 from .hub import Collar, Hub
 
@@ -23,11 +23,11 @@ async def async_setup_entry(
     entry: DogCollarRemoteConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """Three dials per collar, each tied to that collar's sub-entry."""
+    """One dial per command the collar has, each tied to that collar's sub-entry."""
     hub = entry.runtime_data
     for collar in hub.collars.values():
         async_add_entities(
-            [LevelNumber(hub, collar, mode) for mode in MODES],
+            [LevelNumber(hub, collar, mode) for mode in collar.modes],
             config_subentry_id=collar.subentry_id,
         )
 
@@ -52,7 +52,7 @@ class LevelNumber(CollarEntity, RestoreNumber):
 
     @property
     def native_max_value(self) -> float:
-        """8 for beep, 16 for vibrate, this collar's Max shock level for shock."""
+        """The model's highest level; for shock, this collar's Max shock level."""
         return self.collar.level_cap(self.mode)
 
     @property

@@ -1,4 +1,4 @@
-"""Per-collar buttons: Beep, Vibrate, Shock (send once each) and Stop.
+"""Per-collar buttons: one per command the collar has (send once), and Stop.
 
 These are the plain HA buttons — handy for automations and the device page.
 The card does NOT use them for its big round buttons, because a HA button can
@@ -13,7 +13,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import DogCollarRemoteConfigEntry
-from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE, MODES
+from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE
 from .entity import CollarEntity
 from .hub import Collar, Hub
 
@@ -26,7 +26,7 @@ async def async_setup_entry(
     hub = entry.runtime_data
     for collar in hub.collars.values():
         async_add_entities(
-            [*(SendButton(hub, collar, mode) for mode in MODES), StopButton(hub, collar)],
+            [*(SendButton(hub, collar, mode) for mode in collar.modes), StopButton(hub, collar)],
             config_subentry_id=collar.subentry_id,
         )
 

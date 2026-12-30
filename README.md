@@ -4,8 +4,7 @@
 
 Control dog-training collars (beep, vibrate, shock) from Home Assistant,
 through a small DIY 433 MHz transmitter: a Seeed XIAO ESP32-S3 plus a 433 MHz
-radio module, running ESPHome. Two kinds of radio
-work: the CC1101 and the SX1276/77/78 family (e.g. Ai-Thinker Ra-02).
+radio module, running ESPHome. Two kinds of radio work: the CC1101 and the SX1276/77/78 family (e.g. Ai-Thinker Ra-02).
 
 ### Supported collars
 
@@ -16,11 +15,11 @@ work: the CC1101 and the SX1276/77/78 family (e.g. Ai-Thinker Ra-02).
 These collars are often sold under several brand names. Only models that were
 tested with a real collar are listed. More are planned.
 
-This repository has three parts:
+This repository has these parts:
 
 | Part | Folder | What it is |
 |---|---|---|
-| Integration | `custom_components/dog_collar_remote/` | One integration entry holding your **transmitters** and **collars**; any transmitter can send to any collar, and each collar has its own safety limits |
+| Integration | `custom_components/dog_collar_remote/` | Holds your **physical transmitters**, **virtual transmitters** and **collars** ([below](#three-kinds-of-device)); each collar has its own safety limits |
 | Card | `custom_components/dog_collar_remote/frontend/` | A remote-style dashboard card, installed automatically with the integration |
 | Firmware | `esphome/` | The ESPHome configuration for a transmitter: a shared core plus one package per radio chip |
 | Hardware | `docs/` | Wiring diagrams for a transmitter ([below](#hardware)) |
@@ -34,20 +33,35 @@ This repository has three parts:
  Collar remote pressed nearby ──► "Heard packet" ──► "New collar found" in HA
 ```
 
-* **Transmitters**: each one is an ESPHome device with a radio (CC1101 or
-  Ra-02), added on the integration page (**Add transmitter**). You can have
-  several, e.g. one in the house and one in the workshop, each with either
-  radio. **Any transmitter can send to any collar**; the card has a
-  "Send through" menu to pick one.
-* **Each collar** is a sub-entry: a name, the remote ID and channel it obeys,
-  and its own **safety limits** (allow shock, max shock level, longest hold).
-  The limits are enforced by the integration before anything is sent; the
+### Three kinds of device
+
+| Device | What it is | Example |
+|---|---|---|
+| **Physical transmitter** | The ESP32 and its radio board. Not tied to any brand | Collar Transmitter |
+| **Virtual transmitter** | The handheld remote being reproduced: its model and its remote ID | Jugbow DT-612 |
+| **Collar** | Belongs to one virtual transmitter, on one of its channels. Has a name and its own safety limits | Rex, channel 1 |
+
+```
+ Virtual transmitter "Jugbow DT-612"      Physical transmitters
+   ├── collar Rex    (channel 1)            ├── House    (ESP32 + Ra-02)
+   └── collar Bella  (channel 2)            └── Workshop (ESP32 + CC1101)
+```
+
+* **Any physical transmitter can send for any virtual one**, so they are not
+  tied together. The card's "Send through" menu picks which one sends.
+* **The model decides what a collar can do**: its commands, how far each dial
+  goes, and so which buttons the card shows. Models are defined in one file,
+  [`models.py`](custom_components/dog_collar_remote/models.py). The same remote
+  under another brand is another *name* of that model, not another model.
+* **Safety limits** (allow shock, max shock level, longest hold) are per
+  collar, and the integration enforces them before anything is sent. The
   firmware keeps only the protocol's own maximums as a last safety net.
 * **Adding a collar**: on the integration page, select **Auto-add from remote**
-  and press a button on the collar's remote near any transmitter; the remote
-  ID and channel are filled in for you. (**Add collar** lets you type them
-  instead, and a remote pressed near a transmitter at any other time shows
-  up as *Discovered* on the Integrations page.)
+  and press a button on the collar's remote near any physical transmitter. The
+  collar is added, and its virtual transmitter too if that remote is new. (A
+  remote pressed at any other time shows up as *Discovered* on the
+  Integrations page. To type things in instead, use **Add virtual
+  transmitter**, then **Add collar**.)
 * **Holding a button works like the real remote**: press = one packet, hold =
   keeps repeating until you let go (or until the collar's longest-hold limit).
 
@@ -161,10 +175,9 @@ Module notes:
 2. Install **Dog Collar Remote**, then restart Home Assistant.
 3. **Settings → Devices & services → Add integration → Dog Collar Remote**, and
    pick your (first) transmitter.
-4. More transmitters: on the integration page select **Add transmitter**.
+4. More ESP32s: on the integration page select **Add physical transmitter**.
 5. Add collars: on the integration page select **Auto-add from remote** and
-   press a button on the collar's remote, or use **Add collar** to type the
-   remote ID and channel.
+   press a button on the collar's remote.
 
 ### 3. The card
 
@@ -175,18 +188,20 @@ type: custom:dog-collar-remote-card
 # optional
 title: Trainer remote
 collar: Rex          # collar shown first (the card remembers your last pick)
-transmitter: Workshop  # transmitter selected first (also remembered)
+transmitter: Workshop  # physical transmitter selected first (also remembered)
 show_transmitter: false # hide the "Send through" menu (shown by default)
 ```
 
 The card finds every collar and transmitter by itself. It shows a collar
-menu (name, with remote ID and channel underneath), a **Send through** menu
-of your transmitters (each with its radio chip and online / offline), a dial per command (beep 1–8, vibrate 1–16, shock 1–that
-collar's limit), press-and-hold buttons and STOP.
+menu (name, with its virtual transmitter and channel underneath), a **Send
+through** menu of your physical transmitters (each with its radio chip and
+online / offline), and STOP. In between is a dial and a press-and-hold button
+for each command **that collar has**; the shock dial ends at the collar's limit.
 
 ## Entities per collar
 
-Each collar is a device with:
+Each collar is a device, listed under its virtual transmitter. It has these
+entities (only for the commands its model has):
 
 | Entity | What it does |
 |---|---|
@@ -195,7 +210,7 @@ Each collar is a device with:
 | `button.<collar>_stop` | Interrupt the collar (sends Beep 1) |
 | `sensor.<collar>_last_command` | Last command sent; its attributes feed the card |
 
-Each transmitter is a device too, with `sensor.<transmitter>_status`
+Each physical transmitter has `sensor.<transmitter>_status`
 (online / offline; attributes: radio chip, device ID) that feeds the card's
 transmitter dropdown. Its model line shows the radio, e.g.
 "ESP32 + SX127x transmitter".
@@ -229,7 +244,8 @@ The project was renamed in 3.0. Home Assistant can't rename an integration, so
 2. Update in HACS and restart Home Assistant.
 3. **Settings → Devices & services → Add integration → Dog Collar Remote.** It
    finds your old setup and offers to move it: transmitters, collars, names and
-   safety limits. The old entry is removed.
+   safety limits. Each remote ID becomes a virtual transmitter with its collars
+   under it. The old entry is removed.
 4. In automations and scripts, change `jugbow.press`, `jugbow.release` and
    `jugbow.stop` to `dog_collar_remote.…`, and the event `jugbow_sent` to
    `dog_collar_remote_sent`. Device IDs change too, so pick the collar again.

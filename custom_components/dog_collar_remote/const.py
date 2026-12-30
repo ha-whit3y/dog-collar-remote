@@ -14,14 +14,19 @@ from typing import Final
 DOMAIN: Final = "dog_collar_remote" # folder name, service prefix, entity platform
 VERSION: Final = "3.0.0"            # keep in step with manifest.json
 
-# The integration has ONE config entry ("Dog Collar Remote")
-# holding two kinds of sub-entry: transmitters and collars. Any transmitter
-# can send to any collar.
+# The integration has ONE config entry ("Dog Collar Remote") holding three kinds
+# of sub-entry, each shown as a device:
+#   transmitter  PHYSICAL transmitter: our ESP32 + radio board
+#   remote       VIRTUAL transmitter: the handheld remote being reproduced
+#                (its model and its remote ID)
+#   collar       a collar, which belongs to one virtual transmitter
+# Any physical transmitter can send for any virtual one.
 SUBENTRY_TRANSMITTER: Final = "transmitter"
+SUBENTRY_REMOTE: Final = "remote"
 SUBENTRY_COLLAR: Final = "collar"
 # Title of the one config entry.
 ENTRY_TITLE: Final = "Dog Collar Remote"
-# A second sub-entry type, only so the integration page gets a
+# An extra sub-entry type, only so the integration page gets a
 # "Auto-add from remote" button next to "Add collar". Its flow never creates a
 # "learn" sub-entry: it adds a normal collar sub-entry and finishes.
 SUBENTRY_LEARN: Final = "learn"
@@ -29,7 +34,7 @@ SUBENTRY_LEARN: Final = "learn"
 LEARN_TIMEOUT: Final = 60
 
 # -----------------------------------------------------------------------------
-#  Transmitter (sub-entry) data keys
+#  Physical transmitter (sub-entry) data keys
 # -----------------------------------------------------------------------------
 # The ESPHome node name of the transmitter, with "-" turned into "_", e.g.
 # "collar_transmitter". HA registers the firmware's API actions as
@@ -47,10 +52,19 @@ HEARD_SENSOR_NAME: Final = "Heard packet"
 RADIO_SENSOR_NAME: Final = "Radio"
 
 # -----------------------------------------------------------------------------
+#  Virtual transmitter ("remote" sub-entry) data keys
+# -----------------------------------------------------------------------------
+# A random key made when it is added. Collars point at this key, so the name,
+# model and remote ID can all be edited later without touching the collars.
+CONF_KEY: Final = "key"
+CONF_MODEL: Final = "model"                 # a key of models.MODELS, e.g. "dt612"
+CONF_REMOTE_ID: Final = "remote_id"         # "1A2B3C4D": 8 hex digits, upper case
+
+# -----------------------------------------------------------------------------
 #  Collar (sub-entry) data keys
 # -----------------------------------------------------------------------------
-CONF_REMOTE_ID: Final = "remote_id"         # "1A2B3C4D": 8 hex digits, upper case
-CONF_CHANNEL: Final = "channel"             # 1 or 2 on the DT-612 (1..8 allowed)
+CONF_REMOTE: Final = "remote"               # CONF_KEY of its virtual transmitter
+CONF_CHANNEL: Final = "channel"             # which of the remote's channels it's on
 CONF_SHOCK_ENABLED: Final = "shock_enabled" # per-collar master arm for shock
 CONF_MAX_SHOCK: Final = "max_shock"         # highest shock level ever sent
 CONF_MAX_HOLD: Final = "max_hold"           # longest a held button may repeat, s
@@ -62,18 +76,17 @@ DEFAULT_MAX_SHOCK: Final = 30
 DEFAULT_MAX_HOLD: Final = 8.0
 
 # -----------------------------------------------------------------------------
-#  Protocol facts (reverse engineered from the DT-612 remote)
+#  Commands
 # -----------------------------------------------------------------------------
-# The three commands, their names as the firmware expects them, and the level
-# range the collar accepts for each. The firmware enforces these ranges too, as
-# a last safety net.
+# Every command there is, named as the firmware expects it. Which of them a
+# collar has, and how far each goes, is up to its model (models.py).
 MODE_BEEP: Final = "beep"
 MODE_VIBRATE: Final = "vibrate"
 MODE_SHOCK: Final = "shock"
 MODES: Final = (MODE_BEEP, MODE_VIBRATE, MODE_SHOCK)
 
-LEVEL_MAX: Final = {MODE_BEEP: 8, MODE_VIBRATE: 16, MODE_SHOCK: 99}
-
+# Highest shock level the settings form offers.
+SHOCK_CEILING: Final = 99
 # Upper bound for the per-collar hold limit the UI offers, seconds.
 HOLD_LIMIT_CEILING: Final = 30.0
 
@@ -85,7 +98,7 @@ SERVICE_RELEASE: Final = "release"  # button up: stop repeating
 SERVICE_STOP: Final = "stop"        # interrupt the collar (sends Beep 1)
 
 ATTR_COLLAR: Final = "collar"       # device ID of a collar (what the card sends)
-# Device ID of the transmitter to send through (optional; the card's
+# Device ID of the PHYSICAL transmitter to send through (optional; the card's
 # transmitter dropdown). Left out: the first transmitter, by name.
 ATTR_TRANSMITTER: Final = "transmitter"
 ATTR_MODE: Final = "mode"

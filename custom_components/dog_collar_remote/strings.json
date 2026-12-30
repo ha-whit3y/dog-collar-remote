@@ -4,14 +4,14 @@
     "step": {
       "user": {
         "title": "Set up Dog Collar Remote",
-        "description": "Pick the ESPHome device that is your first transmitter (an ESP32 with a CC1101 or Ra-02 radio running the Dog Collar Remote firmware). Afterwards, on this integration's page, you can add more transmitters and your collars (Auto-add from remote, or Add collar). Any transmitter can send to any collar.",
+        "description": "Pick the ESPHome device that is your first physical transmitter (an ESP32 with a CC1101 or Ra-02 radio running the Dog Collar Remote firmware). Afterwards, on this integration's page, add your collars: with **Auto-add from remote** you just press the collar's own remote.",
         "data": {
-          "esphome_entry_id": "Transmitter"
+          "esphome_entry_id": "Physical transmitter"
         }
       },
       "discovery_confirm": {
         "title": "New collar heard",
-        "description": "{transmitter} heard a remote with ID {remote_id} on channel {channel}. Give this collar a name and its safety limits to add it.",
+        "description": "{transmitter} heard a {model} remote with ID {remote_id} on channel {channel}. Give this collar a name and its safety limits to add it.",
         "data": {
           "name": "Name",
           "shock_enabled": "Allow shock",
@@ -25,34 +25,86 @@
       },
       "move_over": {
         "title": "Move your setup over",
-        "description": "This integration used to be called Jugbow Dog Collar Remote. Your existing setup will be moved to the new one:\n\n- Transmitters: {transmitters}\n- Collars: {collars}\n\nNames, channels and safety limits stay the same. The old entry is then removed. Automations that use jugbow actions need the new name, e.g. dog_collar_remote.press."
+        "description": "This integration used to be called Jugbow Dog Collar Remote. Your existing setup will be moved to the new one:\n\n- Physical transmitters (ESP32): {transmitters}\n- Virtual transmitters (the remote being reproduced): {remotes}\n- Collars: {collars}\n\nNames, channels and safety limits stay the same. The old entry is then removed. Automations that use jugbow actions need the new name, e.g. dog_collar_remote.press."
       }
     },
     "abort": {
       "already_configured": "That is already set up.",
       "no_esphome_devices": "No ESPHome devices are set up yet. Add the transmitter in the ESPHome integration first.",
-      "transmitter_gone": "The transmitter that heard this collar was removed.",
+      "transmitter_gone": "The integration was removed.",
       "collar_added": "{name} was added. It's on the Dog Collar Remote integration page.",
-      "single_instance_allowed": "Dog Collar Remote is already set up. To add another transmitter, open its integration page and select Add transmitter."
+      "single_instance_allowed": "Dog Collar Remote is already set up. To add more, open its integration page."
     }
   },
   "config_subentries": {
     "transmitter": {
       "initiate_flow": {
-        "user": "Add transmitter"
+        "user": "Add physical transmitter",
+        "reconfigure": "Rename"
       },
-      "entry_type": "Transmitter",
+      "entry_type": "Physical transmitter",
       "step": {
         "user": {
-          "title": "Add a transmitter",
-          "description": "Pick another ESPHome device running the Dog Collar Remote firmware. Every transmitter can send to every collar; the dashboard card lets you choose which one sends.",
+          "title": "Add a physical transmitter",
+          "description": "Pick another ESPHome device running the Dog Collar Remote firmware. Every physical transmitter can send to every collar; the dashboard card lets you choose which one sends.",
           "data": {
-            "esphome_entry_id": "Transmitter"
+            "esphome_entry_id": "Physical transmitter"
+          }
+        },
+        "reconfigure": {
+          "title": "Rename physical transmitter",
+          "data": {
+            "name": "Name"
           }
         }
       },
       "abort": {
-        "no_esphome_devices": "There is no ESPHome device left to add. Set the new transmitter up in the ESPHome integration first."
+        "no_esphome_devices": "There is no ESPHome device left to add. Set the new transmitter up in the ESPHome integration first.",
+        "reconfigure_successful": "Name changed."
+      }
+    },
+    "remote": {
+      "initiate_flow": {
+        "user": "Add virtual transmitter",
+        "reconfigure": "Edit virtual transmitter"
+      },
+      "entry_type": "Virtual transmitter",
+      "step": {
+        "user": {
+          "title": "Add a virtual transmitter",
+          "description": "The handheld remote to reproduce. Easier: close this and use **Auto-add from remote**, which adds it when you press the remote.",
+          "data": {
+            "model": "Model",
+            "remote_id": "Remote ID (8 hex digits)",
+            "name": "Name (optional)"
+          },
+          "data_description": {
+            "model": "What the remote is sold as. The same remote can have several names.",
+            "remote_id": "e.g. 1A2B3C4D. Shown as \"Last heard remote ID\" on the physical transmitter.",
+            "name": "Empty = the model's name."
+          }
+        },
+        "reconfigure": {
+          "title": "Edit virtual transmitter",
+          "description": "Its collars stay attached.",
+          "data": {
+            "model": "Model",
+            "remote_id": "Remote ID (8 hex digits)",
+            "name": "Name (optional)"
+          },
+          "data_description": {
+            "model": "What the remote is sold as. The same remote can have several names.",
+            "remote_id": "e.g. 1A2B3C4D. Shown as \"Last heard remote ID\" on the physical transmitter.",
+            "name": "Empty = the model's name."
+          }
+        }
+      },
+      "error": {
+        "invalid_remote_id": "The remote ID must be exactly 8 hex digits (0-9, A-F).",
+        "remote_in_use": "There is already a virtual transmitter with this model and remote ID."
+      },
+      "abort": {
+        "reconfigure_successful": "Virtual transmitter updated."
       }
     },
     "collar": {
@@ -64,17 +116,17 @@
       "step": {
         "user": {
           "title": "Add a collar",
-          "description": "Type in the collar's remote ID and channel. Easier: close this and use **Auto-add from remote**, which fills them in when you press the collar's remote near the transmitter.",
+          "description": "Choose the virtual transmitter this collar belongs to, and its channel. Easier: close this and use **Auto-add from remote**, which fills them in when you press the collar's remote.",
           "data": {
             "name": "Name",
-            "remote_id": "Remote ID (8 hex digits)",
+            "remote": "Virtual transmitter",
             "channel": "Channel",
             "shock_enabled": "Allow shock",
             "max_shock": "Max shock level (1–99)",
             "max_hold": "Longest hold"
           },
           "data_description": {
-            "remote_id": "e.g. 1A2B3C4D. Shown as \"Last heard remote ID\" on the transmitter.",
+            "remote": "The remote this collar belongs to.",
             "max_shock": "No shock above this level is ever sent to this collar.",
             "max_hold": "A held button stops repeating after this long. 0 = no repeating."
           }
@@ -83,24 +135,25 @@
           "title": "Edit collar",
           "data": {
             "name": "Name",
-            "remote_id": "Remote ID (8 hex digits)",
+            "remote": "Virtual transmitter",
             "channel": "Channel",
             "shock_enabled": "Allow shock",
             "max_shock": "Max shock level (1–99)",
             "max_hold": "Longest hold"
           },
           "data_description": {
+            "remote": "The remote this collar belongs to.",
             "max_shock": "No shock above this level is ever sent to this collar.",
             "max_hold": "A held button stops repeating after this long. 0 = no repeating."
           }
         }
       },
       "error": {
-        "invalid_remote_id": "The remote ID must be exactly 8 hex digits (0-9, A-F).",
-        "collar_in_use": "Another collar already uses this remote ID and channel."
+        "collar_in_use": "Another collar is already on this channel of that virtual transmitter."
       },
       "abort": {
-        "reconfigure_successful": "Collar updated."
+        "reconfigure_successful": "Collar updated.",
+        "no_remotes": "Add a virtual transmitter first, or use Auto-add from remote, which adds both."
       }
     },
     "learn": {
@@ -115,7 +168,7 @@
         },
         "found": {
           "title": "Remote heard",
-          "description": "Heard remote **{remote_id}** on channel **{channel}**. Give this collar a name and its safety limits to add it.",
+          "description": "Heard a {model} remote, ID **{remote_id}**, on channel **{channel}**. Give this collar a name and its safety limits to add it.",
           "data": {
             "name": "Name",
             "shock_enabled": "Allow shock",
@@ -198,7 +251,7 @@
         },
         "mode": {
           "name": "Mode",
-          "description": "Beep, vibrate or shock."
+          "description": "Beep, vibrate or shock (if the collar has it)."
         },
         "level": {
           "name": "Level",
@@ -209,8 +262,8 @@
           "description": "Keep repeating until Release."
         },
         "transmitter": {
-          "name": "Transmitter",
-          "description": "Which transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
+          "name": "Physical transmitter",
+          "description": "Which physical transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
         }
       }
     },
@@ -223,8 +276,8 @@
           "description": "The collar device."
         },
         "transmitter": {
-          "name": "Transmitter",
-          "description": "Which transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
+          "name": "Physical transmitter",
+          "description": "Which physical transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
         }
       }
     },
@@ -237,10 +290,16 @@
           "description": "The collar device."
         },
         "transmitter": {
-          "name": "Transmitter",
-          "description": "Which transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
+          "name": "Physical transmitter",
+          "description": "Which physical transmitter sends. Leave empty to use the one this collar was last sent through (press: the first transmitter)."
         }
       }
+    }
+  },
+  "issues": {
+    "orphan_collar": {
+      "title": "{name} has no virtual transmitter",
+      "description": "The virtual transmitter that the collar {name} belonged to was deleted, so the collar can't be used. Its settings are kept. On the Dog Collar Remote page, open the collar's menu, select **Reconfigure** and choose another virtual transmitter, or delete the collar."
     }
   }
 }

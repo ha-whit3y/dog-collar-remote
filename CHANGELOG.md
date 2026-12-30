@@ -11,6 +11,21 @@ other models is planned.
 transmitters, collars and safety limits over and removes the old entry. See
 "Upgrading" in the README for automations and ESPHome files.
 
+**Three kinds of device:**
+
+- *Physical transmitter*: the ESP32 and its radio. Not tied to a brand.
+- *Virtual transmitter* (new): the handheld remote being reproduced, with its
+  model and remote ID.
+- *Collar*: now a child of its virtual transmitter.
+
+**Also:**
+
+- What a collar can do comes from its model (`models.py`). A collar only gets
+  the entities and card buttons its model has.
+- Deleting a virtual transmitter keeps its collars' settings: a Repairs notice
+  asks you to choose another one for them.
+- Physical transmitters can be renamed, and renaming the ESPHome device no
+  longer breaks sending.
 - Actions: `dog_collar_remote.press`, `.release`, `.stop`. Event:
   `dog_collar_remote_sent`.
 - Card: `custom:dog-collar-remote-card`. The old type still works.

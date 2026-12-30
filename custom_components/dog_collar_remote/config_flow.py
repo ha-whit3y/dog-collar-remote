@@ -1,42 +1,43 @@
-"""Config flows: the integration, transmitters, collars, and discovered collars.
+"""Config flows: the integration, physical and virtual transmitters, collars.
 
-There is ONE config entry ("Dog Collar Remote"). Transmitters
-and collars are both sub-entries of it, and any transmitter can send to any
-collar. Ways in:
+There is ONE config entry ("Dog Collar Remote"). It holds three kinds of
+sub-entry: physical transmitters (ESP32 + radio), virtual transmitters (the
+handheld remotes being reproduced) and collars (each belongs to one virtual
+transmitter). Ways in:
 
 1. "Add integration → Dog Collar Remote" (async_step_user)
-   Pick the ESPHome device that is your first transmitter. That makes the
-   config entry, with that transmitter as its first sub-entry. Running it
-   again just says it's already set up (use "Add transmitter" instead).
+   Pick the ESPHome device that is your first physical transmitter. That makes
+   the config entry. Running it again just says it's already set up.
 
-   If the old "jugbow" integration is set up, it offers to move its
-   transmitters and collars over instead (async_step_move_over, legacy.py).
+   If the old "jugbow" integration is set up, it offers to move everything
+   over instead (async_step_move_over, legacy.py).
 
-2. On the integration page, "Add transmitter" (TransmitterSubentryFlow)
+2. "Add physical transmitter" (TransmitterSubentryFlow)
    Pick another ESPHome device running the Dog Collar Remote firmware.
 
-3. On the integration page, "Add collar" (CollarSubentryFlow)
-   Type a name, the remote ID and channel, and the safety limits.
-   "Reconfigure" on a collar edits the same fields later.
+3. "Add virtual transmitter" (RemoteSubentryFlow)
+   Choose the model of the handheld remote and type its remote ID.
 
-4. On the same page, "Auto-add from remote" (LearnSubentryFlow)
-   Listens (on every transmitter) for up to a minute while you press a
-   button on the collar's remote, then fills in the remote ID and channel it
-   heard and asks for a name and limits. It adds a normal COLLAR sub-entry
-   and finishes with "Collar added" (the "learn" type itself never gets
-   entries; it exists so the button appears next to "Add collar").
+4. "Add collar" (CollarSubentryFlow)
+   Choose its virtual transmitter and channel, a name and the safety limits.
 
-5. Discovered (async_step_integration_discovery)
-   When a transmitter hears a remote it doesn't know (and no Learn dialog
-   is open), hub.py starts this flow. It shows up as "Discovered" on the
-   Integrations page; confirming it asks for a name and limits, then ADDS A
-   COLLAR SUB-ENTRY (it doesn't create a new config entry) and finishes
-   with "Collar added".
+   Each of 2-4 can be edited later with "Reconfigure".
+
+5. "Auto-add from remote" (LearnSubentryFlow), the easy way
+   Listens (on every physical transmitter) for up to a minute while you press
+   a button on the collar's remote, then asks for a name and limits. It adds
+   the collar, and the virtual transmitter too if that remote is new. (The
+   "learn" type itself never gets entries; it exists so the button appears.)
+
+6. Discovered (async_step_integration_discovery)
+   The same, when a remote we don't know is heard at any other time. It shows
+   up as "Discovered" on the Integrations page.
 """
 
 from __future__ import annotations
 
 import asyncio
+import secrets
 from types import MappingProxyType
 from typing import Any
 
@@ -58,9 +59,12 @@ from homeassistant.helpers import selector
 from .const import (
     CONF_CHANNEL,
     CONF_ESPHOME_ENTRY,
+    CONF_KEY,
     CONF_MAX_HOLD,
     CONF_MAX_SHOCK,
+    CONF_MODEL,
     CONF_NODE,
+    CONF_REMOTE,
     CONF_REMOTE_ID,
     CONF_SHOCK_ENABLED,
     DEFAULT_MAX_HOLD,
@@ -71,13 +75,14 @@ from .const import (
     FW_SEND,
     HOLD_LIMIT_CEILING,
     LEARN_TIMEOUT,
-    LEVEL_MAX,
-    MODE_SHOCK,
+    SHOCK_CEILING,
     SUBENTRY_COLLAR,
     SUBENTRY_LEARN,
+    SUBENTRY_REMOTE,
     SUBENTRY_TRANSMITTER,
 )
 from .legacy import async_remove_legacy, legacy_subentries
+from .models import HEARD_MODEL, MODELS, RemoteModel
 
 # ESPHome stores the device's node name under this key in its config entry.
 _ESPHOME_DEVICE_NAME = "device_name"
@@ -118,7 +123,11 @@ def esphome_picker_schema(candidates: dict[str, tuple[str, str, bool]]) -> vol.S
     """
     ordered = sorted(
         candidates.items(),
-        key=lambda kv: (not kv[1][2], not any(w in f"{kv[1][0]} {kv[1][1]}".lower() for w in ("collar", "jugbow")), kv[1][0].lower()),
+        key=lambda kv: (
+            not kv[1][2],
+            not any(w in f"{kv[1][0]} {kv[1][1]}".lower() for w in ("collar", "jugbow")),
+            kv[1][0].lower(),
+        ),
     )
     options = [
         selector.SelectOptionDict(
@@ -147,21 +156,57 @@ def normalize_remote_id(text: str) -> str | None:
     return hexdigits.upper()
 
 
+# ---- Virtual transmitters: look-ups and creation -------------------------------
 @callback
-def collar_in_use(
-    hass: HomeAssistant, remote_id: str, channel: int, ignore_subentry: str | None = None
-) -> str | None:
-    """Name of a collar that already uses this remote ID + channel, if any."""
-    for entry in hass.config_entries.async_entries(DOMAIN):
-        for sid, sub in entry.subentries.items():
-            if sid == ignore_subentry or sub.subentry_type != SUBENTRY_COLLAR:
-                continue
-            if (
-                str(sub.data.get(CONF_REMOTE_ID, "")).upper() == remote_id
-                and int(sub.data.get(CONF_CHANNEL, 0)) == channel
-            ):
-                return sub.title
+def remote_subentries(entry: ConfigEntry) -> list[ConfigSubentry]:
+    """Every virtual transmitter, by name."""
+    return sorted(
+        (s for s in entry.subentries.values() if s.subentry_type == SUBENTRY_REMOTE),
+        key=lambda s: s.title.lower(),
+    )
+
+
+@callback
+def find_remote(entry: ConfigEntry, model: str, remote_id: str) -> ConfigSubentry | None:
+    """The virtual transmitter with this model and remote ID, if there is one."""
+    for sub in remote_subentries(entry):
+        if sub.data[CONF_MODEL] == model and sub.data[CONF_REMOTE_ID] == remote_id:
+            return sub
     return None
+
+
+@callback
+def free_channel(entry: ConfigEntry, remote_key: str, channels: int) -> int:
+    """The first of a remote's channels that no collar uses yet (else 1)."""
+    return next((c for c in range(1, channels + 1) if not collar_on(entry, remote_key, c)), 1)
+
+
+@callback
+def collar_on(
+    entry: ConfigEntry, remote_key: str, channel: int, ignore_subentry: str | None = None
+) -> str | None:
+    """Name of the collar on this channel of this virtual transmitter, if any."""
+    for sid, sub in entry.subentries.items():
+        if (
+            sid != ignore_subentry
+            and sub.subentry_type == SUBENTRY_COLLAR
+            and sub.data.get(CONF_REMOTE) == remote_key
+            and int(sub.data.get(CONF_CHANNEL, 0)) == channel
+        ):
+            return sub.title
+    return None
+
+
+@callback
+def heard_collar(entry: ConfigEntry, remote_id: str, channel: int) -> str | None:
+    """Name of the collar a heard remote ID + channel already belongs to, if any."""
+    remote = find_remote(entry, HEARD_MODEL.key, remote_id)
+    return collar_on(entry, remote.data[CONF_KEY], channel) if remote else None
+
+
+def remote_data(model: RemoteModel, remote_id: str) -> dict[str, Any]:
+    """Stored data of a NEW virtual transmitter (with its own random key)."""
+    return {CONF_KEY: secrets.token_hex(8), CONF_MODEL: model.key, CONF_REMOTE_ID: remote_id}
 
 
 def _limits_schema(defaults: dict[str, Any]) -> dict:
@@ -175,7 +220,7 @@ def _limits_schema(defaults: dict[str, Any]) -> dict:
             CONF_MAX_SHOCK, default=defaults.get(CONF_MAX_SHOCK, DEFAULT_MAX_SHOCK)
         ): selector.NumberSelector(
             selector.NumberSelectorConfig(
-                min=1, max=LEVEL_MAX[MODE_SHOCK], step=1,
+                min=1, max=SHOCK_CEILING, step=1,
                 mode=selector.NumberSelectorMode.BOX,
             )
         ),
@@ -200,25 +245,38 @@ def _clean_limits(user_input: dict[str, Any]) -> dict[str, Any]:
 
 
 @callback
-def _add_collar_subentry(
-    hass: HomeAssistant, transmitter: ConfigEntry, remote_id: str, channel: int,
-    user_input: dict[str, Any],
+def _add_heard_collar(
+    hass: HomeAssistant, entry: ConfigEntry, remote_id: str, channel: int, user_input: dict[str, Any]
 ) -> None:
-    """Add a COLLAR sub-entry under `transmitter` from a name + limits form.
+    """Add a collar for a remote that was heard, from a name + limits form.
 
-    Used by "Auto-add from remote" and by Discovered, which both run in a flow
-    that isn't itself a collar flow, so they add the sub-entry directly.
-    Adding it reloads the transmitter, which creates the collar's entities.
+    If that remote is new, its virtual transmitter is added first. Used by
+    "Auto-add from remote" and by Discovered. Adding a sub-entry reloads the
+    integration, which creates the devices and entities.
     """
+    remote = find_remote(entry, HEARD_MODEL.key, remote_id)
+    if remote is None:
+        # Named after the model; a second one of the same model gets its ID too.
+        title = HEARD_MODEL.name
+        if any(s.title == title for s in remote_subentries(entry)):
+            title = f"{title} ({remote_id})"
+        remote = ConfigSubentry(
+            data=MappingProxyType(remote_data(HEARD_MODEL, remote_id)),
+            subentry_type=SUBENTRY_REMOTE,
+            title=title,
+            unique_id=f"{HEARD_MODEL.key}_{remote_id}",
+        )
+        hass.config_entries.async_add_subentry(entry, remote)
+    key = remote.data[CONF_KEY]
     hass.config_entries.async_add_subentry(
-        transmitter,
+        entry,
         ConfigSubentry(
             data=MappingProxyType(
-                {CONF_REMOTE_ID: remote_id, CONF_CHANNEL: channel, **_clean_limits(user_input)}
+                {CONF_REMOTE: key, CONF_CHANNEL: channel, **_clean_limits(user_input)}
             ),
             subentry_type=SUBENTRY_COLLAR,
             title=user_input[CONF_NAME].strip(),
-            unique_id=f"{remote_id}_{channel}",
+            unique_id=f"{key}_{channel}",
         ),
     )
 
@@ -232,7 +290,7 @@ def _name_and_limits_schema(channel: int) -> vol.Schema:
 
 
 # =============================================================================
-#  The transmitter (main config entry) + discovered collars
+#  The main config entry + discovered collars
 # =============================================================================
 class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set the integration up; also handles collars discovered by learn mode."""
@@ -241,6 +299,7 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
 
     def __init__(self) -> None:
         self._discovered: dict[str, Any] = {}
+        self._moving: list[dict[str, Any]] | None = None
 
     @classmethod
     @callback
@@ -249,12 +308,12 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> dict[str, type[ConfigSubentryFlow]]:
         """Each type gets its own button on the integration page.
 
-        "transmitter" -> "Add transmitter", "collar" -> "Add collar" (type it
-        in), "learn" -> "Auto-add from remote" (press the remote). The last
-        two both end up as collar sub-entries.
+        "learn" is "Auto-add from remote" (press the remote); it ends up as a
+        collar, plus a virtual transmitter if that remote is new.
         """
         return {
             SUBENTRY_TRANSMITTER: TransmitterSubentryFlow,
+            SUBENTRY_REMOTE: RemoteSubentryFlow,
             SUBENTRY_COLLAR: CollarSubentryFlow,
             SUBENTRY_LEARN: LearnSubentryFlow,
         }
@@ -299,7 +358,10 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Show what will be moved, and do it once confirmed."""
-        subs = legacy_subentries(self.hass)
+        # The collars' keys are made fresh here, so build the list only once.
+        if self._moving is None:
+            self._moving = legacy_subentries(self.hass)
+        subs = self._moving
         if user_input is None:
             def names(kind: str) -> str:
                 return ", ".join(sorted(s["title"] for s in subs if s["subentry_type"] == kind)) or "-"
@@ -309,6 +371,7 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
                 data_schema=vol.Schema({}),
                 description_placeholders={
                     "transmitters": names(SUBENTRY_TRANSMITTER),
+                    "remotes": names(SUBENTRY_REMOTE),
                     "collars": names(SUBENTRY_COLLAR),
                 },
             )
@@ -318,7 +381,7 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         await async_remove_legacy(self.hass)
         return self.async_create_entry(title=ENTRY_TITLE, data={}, subentries=subs)
 
-    # ---- 5. A collar heard by a transmitter (Discovered) --------------------- ---------------
+    # ---- 6. A collar heard by a transmitter (Discovered) ---------------------
     async def async_step_integration_discovery(
         self, discovery_info: dict[str, Any]
     ) -> ConfigFlowResult:
@@ -329,11 +392,14 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         # aborts here and doesn't ask again.
         await self.async_set_unique_id(f"collar_{remote_id}_{channel}")
         self._abort_if_unique_id_configured()
-        if collar_in_use(self.hass, remote_id, channel):
+        entry = self.hass.config_entries.async_get_entry(discovery_info["transmitter_entry_id"])
+        if entry is None or heard_collar(entry, remote_id, channel):
             return self.async_abort(reason="already_configured")
 
         self._discovered = dict(discovery_info)
-        self.context["title_placeholders"] = {"name": f"{remote_id} · channel {channel}"}
+        self.context["title_placeholders"] = {
+            "name": f"{HEARD_MODEL.name} · channel {channel}"
+        }
         return await self.async_step_discovery_confirm()
 
     async def async_step_discovery_confirm(
@@ -342,17 +408,15 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         """Name the discovered collar, set its limits, and add it."""
         remote_id = self._discovered[CONF_REMOTE_ID]
         channel = int(self._discovered[CONF_CHANNEL])
-        transmitter = self.hass.config_entries.async_get_entry(
-            self._discovered["transmitter_entry_id"]
-        )
-        if transmitter is None:
+        entry = self.hass.config_entries.async_get_entry(self._discovered["transmitter_entry_id"])
+        if entry is None:
             return self.async_abort(reason="transmitter_gone")
 
         if user_input is not None:
-            if collar_in_use(self.hass, remote_id, channel):
+            if heard_collar(entry, remote_id, channel):
                 return self.async_abort(reason="already_configured")
-            # Add it as a collar UNDER the transmitter; no new config entry.
-            _add_collar_subentry(self.hass, transmitter, remote_id, channel, user_input)
+            # Add it to the existing entry; no new config entry.
+            _add_heard_collar(self.hass, entry, remote_id, channel, user_input)
             return self.async_abort(
                 reason="collar_added", description_placeholders={"name": user_input[CONF_NAME]}
             )
@@ -363,16 +427,17 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "remote_id": remote_id,
                 "channel": str(channel),
-                "transmitter": self._discovered.get("heard_by", transmitter.title),
+                "model": HEARD_MODEL.name,
+                "transmitter": self._discovered.get("heard_by", entry.title),
             },
         )
 
 
 # =============================================================================
-#  2. Add another transmitter
+#  2. Physical transmitters
 # =============================================================================
 class TransmitterSubentryFlow(ConfigSubentryFlow):
-    """'Add transmitter' on the integration page."""
+    """'Add physical transmitter' (and renaming one)."""
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
         candidates = esphome_candidates(self.hass)
@@ -388,62 +453,87 @@ class TransmitterSubentryFlow(ConfigSubentryFlow):
             )
         return self.async_show_form(step_id="user", data_schema=esphome_picker_schema(candidates))
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Rename it. (Which ESPHome device it is stays the same.)"""
+        current = self._get_reconfigure_subentry()
+        if user_input is not None:
+            return self.async_update_and_abort(
+                self._get_entry(), current, title=user_input[CONF_NAME].strip()
+            )
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {vol.Required(CONF_NAME, default=current.title): selector.TextSelector()}
+            ),
+        )
+
 
 # =============================================================================
-#  3. Add / edit a collar by hand
+#  3. Virtual transmitters (the handheld remotes being reproduced)
 # =============================================================================
-class CollarSubentryFlow(ConfigSubentryFlow):
-    """'Add collar' and 'Reconfigure' on the transmitter's integration page."""
+class RemoteSubentryFlow(ConfigSubentryFlow):
+    """'Add virtual transmitter' and 'Reconfigure' on one."""
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
-        """New collar, typed in."""
         return await self._async_form(user_input, current=None)
 
     async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> SubentryFlowResult:
-        """Edit an existing collar (name, IDs and limits)."""
         return await self._async_form(user_input, current=self._get_reconfigure_subentry())
 
     async def _async_form(
         self, user_input: dict[str, Any] | None, current: ConfigSubentry | None
     ) -> SubentryFlowResult:
         errors: dict[str, str] = {}
-        defaults: dict[str, Any] = dict(current.data) if current else {}
+        values: dict[str, Any] = dict(current.data) if current else {}
         if current:
-            defaults[CONF_NAME] = current.title
+            values[CONF_NAME] = current.title
 
         if user_input is not None:
-            defaults = {**defaults, **user_input}
+            values = {**values, **user_input}
+            model = MODELS[user_input[CONF_MODEL]]
             remote_id = normalize_remote_id(str(user_input[CONF_REMOTE_ID]))
-            channel = int(user_input[CONF_CHANNEL])
             if remote_id is None:
                 errors[CONF_REMOTE_ID] = "invalid_remote_id"
-            elif collar_in_use(
-                self.hass, remote_id, channel, current.subentry_id if current else None
-            ):
-                errors["base"] = "collar_in_use"
+            else:
+                same = find_remote(self._get_entry(), model.key, remote_id)
+                if same and (current is None or same.subentry_id != current.subentry_id):
+                    errors["base"] = "remote_in_use"
             if not errors:
-                data = {CONF_REMOTE_ID: remote_id, CONF_CHANNEL: channel, **_clean_limits(user_input)}
-                title = user_input[CONF_NAME].strip()
+                # Name left empty: call it what the model is called.
+                title = str(user_input.get(CONF_NAME, "")).strip() or model.name
+                unique_id = f"{model.key}_{remote_id}"
                 if current is None:
                     return self.async_create_entry(
-                        title=title, data=data, unique_id=f"{remote_id}_{channel}"
+                        title=title, data=remote_data(model, remote_id), unique_id=unique_id
                     )
+                # The key stays, so its collars stay attached.
+                data = {**current.data, CONF_MODEL: model.key, CONF_REMOTE_ID: remote_id}
                 return self.async_update_and_abort(
-                    self._get_entry(), current, title=title, data=data,
-                    unique_id=f"{remote_id}_{channel}",
+                    self._get_entry(), current, title=title, data=data, unique_id=unique_id
                 )
 
+        models = [
+            # Every name it's sold under, so people find theirs.
+            selector.SelectOptionDict(value=m.key, label=" / ".join(m.names))
+            for m in MODELS.values()
+        ]
         schema = {
-            vol.Required(CONF_NAME, default=defaults.get(CONF_NAME, "")): selector.TextSelector(),
             vol.Required(
-                CONF_REMOTE_ID, default=defaults.get(CONF_REMOTE_ID, "")
-            ): selector.TextSelector(),
-            vol.Required(CONF_CHANNEL, default=int(defaults.get(CONF_CHANNEL, 1))): selector.NumberSelector(
-                selector.NumberSelectorConfig(min=1, max=8, step=1, mode=selector.NumberSelectorMode.BOX)
+                CONF_MODEL, default=values.get(CONF_MODEL, models[0]["value"])
+            ): selector.SelectSelector(
+                selector.SelectSelectorConfig(options=models, mode=selector.SelectSelectorMode.DROPDOWN)
             ),
-        } | _limits_schema(defaults)
+            vol.Required(
+                CONF_REMOTE_ID, default=values.get(CONF_REMOTE_ID, "")
+            ): selector.TextSelector(),
+            vol.Optional(
+                CONF_NAME, description={"suggested_value": values.get(CONF_NAME, "")}
+            ): selector.TextSelector(),
+        }
         return self.async_show_form(
             step_id="reconfigure" if self.source == SOURCE_RECONFIGURE else "user",
             data_schema=vol.Schema(schema),
@@ -452,17 +542,96 @@ class CollarSubentryFlow(ConfigSubentryFlow):
 
 
 # =============================================================================
-#  4. Learn a collar by pressing its remote
+#  4. Add / edit a collar by hand
+# =============================================================================
+class CollarSubentryFlow(ConfigSubentryFlow):
+    """'Add collar' and 'Reconfigure' on a collar."""
+
+    async def async_step_user(self, user_input: dict[str, Any] | None = None) -> SubentryFlowResult:
+        """New collar on an existing virtual transmitter."""
+        return await self._async_form(user_input, current=None)
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> SubentryFlowResult:
+        """Edit a collar (name, virtual transmitter, channel and limits)."""
+        return await self._async_form(user_input, current=self._get_reconfigure_subentry())
+
+    async def _async_form(
+        self, user_input: dict[str, Any] | None, current: ConfigSubentry | None
+    ) -> SubentryFlowResult:
+        entry = self._get_entry()
+        remotes = {s.data[CONF_KEY]: s for s in remote_subentries(entry)}
+        if not remotes:
+            return self.async_abort(reason="no_remotes")
+
+        errors: dict[str, str] = {}
+        values: dict[str, Any] = dict(current.data) if current else {}
+        if current:
+            values[CONF_NAME] = current.title
+
+        if user_input is not None:
+            values = {**values, **user_input}
+            key = user_input[CONF_REMOTE]
+            channel = int(user_input[CONF_CHANNEL])
+            if collar_on(entry, key, channel, current.subentry_id if current else None):
+                errors["base"] = "collar_in_use"
+            else:
+                data = {CONF_REMOTE: key, CONF_CHANNEL: channel, **_clean_limits(user_input)}
+                title = user_input[CONF_NAME].strip()
+                unique_id = f"{key}_{channel}"
+                if current is None:
+                    return self.async_create_entry(title=title, data=data, unique_id=unique_id)
+                return self.async_update_and_abort(
+                    entry, current, title=title, data=data, unique_id=unique_id
+                )
+
+        # Preselected: its own virtual transmitter, else (new collar, or its
+        # own was deleted) the first one.
+        chosen = values.get(CONF_REMOTE)
+        if chosen not in remotes:
+            chosen = next(iter(remotes))
+        channels = max(m.channels for m in MODELS.values())
+        schema = {
+            vol.Required(CONF_NAME, default=values.get(CONF_NAME, "")): selector.TextSelector(),
+            vol.Required(CONF_REMOTE, default=chosen): selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=[
+                        selector.SelectOptionDict(value=k, label=f"{s.title} · {s.data[CONF_REMOTE_ID]}")
+                        for k, s in remotes.items()
+                    ],
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            ),
+            vol.Required(
+                CONF_CHANNEL,
+                default=int(values.get(CONF_CHANNEL) or free_channel(entry, chosen, channels)),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=1, max=channels, step=1, mode=selector.NumberSelectorMode.BOX
+                )
+            ),
+        } | _limits_schema(values)
+        return self.async_show_form(
+            step_id="reconfigure" if self.source == SOURCE_RECONFIGURE else "user",
+            data_schema=vol.Schema(schema),
+            errors=errors,
+        )
+
+
+# =============================================================================
+#  5. Learn a collar by pressing its remote
 # =============================================================================
 class LearnSubentryFlow(ConfigSubentryFlow):
-    """'Auto-add from remote' on the transmitter's integration page.
+    """'Auto-add from remote' on the integration page.
 
     Steps:
       user           checks the transmitter is running and can hear remotes
       listen         spinner "Press a button on the remote now" (up to
                      LEARN_TIMEOUT s), via a background task in the hub
       nothing_heard  timed out: Submit listens again
-      found          heard one: name + limits -> adds a COLLAR sub-entry
+      found          heard one: name + limits -> adds the collar, and its
+                     virtual transmitter if that remote is new
     """
 
     def __init__(self) -> None:
@@ -533,16 +702,18 @@ class LearnSubentryFlow(ConfigSubentryFlow):
         """Heard a remote: name it, set limits, add it as a collar."""
         assert self._heard is not None
         remote_id, channel = self._heard
-        placeholders = {"remote_id": remote_id, "channel": str(channel)}
+        placeholders = {
+            "model": HEARD_MODEL.name, "remote_id": remote_id, "channel": str(channel)
+        }
 
-        existing = collar_in_use(self.hass, remote_id, channel)
+        existing = heard_collar(self._transmitter(), remote_id, channel)
         if existing:
             return self.async_abort(
                 reason="already_learned", description_placeholders={**placeholders, "name": existing}
             )
 
         if user_input is not None:
-            _add_collar_subentry(self.hass, self._transmitter(), remote_id, channel, user_input)
+            _add_heard_collar(self.hass, self._transmitter(), remote_id, channel, user_input)
             return self.async_abort(
                 reason="collar_added", description_placeholders={"name": user_input[CONF_NAME]}
             )

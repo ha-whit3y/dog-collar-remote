@@ -12,13 +12,14 @@
  *     show_transmitter: false    # hide the "Send through" menu (shown by default)
  *
  * What it shows (layout "E" from the design canvas):
- *   - a menu of every collar: its NAME, with "REMOTEID · channel N" under it
- *   - a "Send through" menu of every transmitter: any transmitter can send to
+ *   - a menu of every collar: its NAME, with its virtual transmitter
+ *     (e.g. "Jugbow DT-612") and channel under it
+ *   - a "Send through" menu of every PHYSICAL transmitter: any of them can send to
  *     any collar, so pick the one nearest the dog. Each shows its radio chip
  *     and whether it's online.
  *     Both menus are the card's own (see _picker), not the browser's <select>.
- *   - Beep / Vibrate / Shock side by side, each with its OWN dial and − / +
- *     (beep 1–8, vibrate 1–16, shock 1–that collar's Max shock level)
+ *   - one column per command THIS COLLAR HAS (from its model), each with its
+ *     OWN dial and − / + (shock goes up to that collar's Max shock level)
  *   - a big round button per command that works like the real remote:
  *       press  = sent once
  *       hold   = keeps repeating until you let go (up to the collar's
@@ -42,7 +43,8 @@
 
 const CARD_VERSION = "3.0.0";
 
-// The three commands, in display order, with their look.
+// Every command, in display order, with its look. A collar shows only the ones
+// its model has (the "modes" attribute).
 const MODES = [
   { key: "beep",    label: "Beep",    color: "#14B8A6", ink: "#5EEAD4", btnInk: "#04201D" },
   { key: "vibrate", label: "Vibrate", color: "#A78BFA", ink: "#C4B5FD", btnInk: "#1E1040" },
@@ -68,6 +70,11 @@ const ICONS = {
 const LS_KEY = "dog-collar-remote-card:selected";
 // ...and "which transmitter was selected last".
 const LS_TX_KEY = "dog-collar-remote-card:transmitter";
+
+/** The commands this collar has. */
+function modesOf(collar) {
+  return MODES.filter((m) => !collar.modes || collar.modes.includes(m.key));
+}
 
 function lsGet(key) {
   try {
@@ -182,7 +189,7 @@ class DogCollarRemoteCard extends HTMLElement {
       this._config.show_transmitter,
       this._selected,
       this._selectedTx,
-      collars.map((c) => [c.device_id, c.collar_name, c.remote_id, c.channel, c.shock_enabled]),
+      collars.map((c) => [c.device_id, c.collar_name, c.remote_model, c.channel, c.shock_enabled, c.modes]),
       txs.map((t) => [t.device_id, t.transmitter_name]),
     ]);
     if (sig !== this._signature) {
@@ -222,7 +229,7 @@ class DogCollarRemoteCard extends HTMLElement {
       return;
     }
 
-    // Collar menu: name, with the remote ID and channel under it.
+    // Collar menu: name, with its virtual transmitter and channel under it.
     wrap.appendChild(
       this._picker({
         label: "Collar",
@@ -230,7 +237,7 @@ class DogCollarRemoteCard extends HTMLElement {
           this._collars().map((c) => ({
             id: c.device_id,
             name: c.collar_name,
-            sub: `${c.remote_id} · channel ${c.channel}`,
+            sub: `${c.remote_name || c.remote_id} · channel ${c.channel}`,
           })),
         selected: () => this._selected,
         choose: (id) => {
@@ -267,12 +274,14 @@ class DogCollarRemoteCard extends HTMLElement {
       wrap.appendChild(this._txPicker.box);
     }
 
-    // Three command columns
+    // One column per command this collar has
+    const modes = modesOf(cur);
     const grid = el("div", "grid");
+    grid.style.setProperty("--cols", modes.length);
     wrap.appendChild(grid);
     this._cols = {};
-    MODES.forEach((m) => {
-      const col = el("div", "col");
+    modes.forEach((m) => {
+      const col = el("div", `col col-${m.key}`);
       col.style.setProperty("--c", m.color);
       col.style.setProperty("--ink", m.ink);
       col.style.setProperty("--btn-ink", m.btnInk);
@@ -494,8 +503,9 @@ class DogCollarRemoteCard extends HTMLElement {
     if (!this._cols) return;
     // Radio chip + online / offline, kept live (they change without a rebuild).
     if (this._txPicker) this._txPicker.refresh();
-    MODES.forEach((m) => {
+    modesOf(cur).forEach((m) => {
       const c = this._cols[m.key];
+      if (!c) return;
       const max = (cur.level_max && cur.level_max[m.key]) || 1;
       let level = (cur.levels && cur.levels[m.key]) || 1;
       // Show what we just set until HA reports it, so taps feel instant.
@@ -520,7 +530,9 @@ class DogCollarRemoteCard extends HTMLElement {
     this._lastEl.textContent = sent
       ? `Last sent: ${cur.last_sent} → ${cur.collar_name}${via}${when ? " · " + when.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : ""}`
       : "Nothing sent yet";
-    this._limitEl.textContent = cur.shock_enabled ? `Shock max ${cur.max_shock}` : "Shock locked";
+    this._limitEl.textContent = !this._cols.shock
+      ? ""
+      : cur.shock_enabled ? `Shock max ${cur.max_shock}` : "Shock locked";
   }
 
   // ---- Actions ----------------------------------------------------------------
@@ -687,7 +699,7 @@ const STYLE = `
   .picker-tx .picker-name { font-size: 15px; }
   .picker-sub.offline { color: #FCA5A5; }
 
-  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+  .grid { display: grid; grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); gap: 10px; }
   .col { display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .col-label { font-size: 13px; font-weight: 600; color: var(--ink); }
   .dial {
@@ -714,7 +726,7 @@ const STYLE = `
     touch-action: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none; transition: transform 80ms ease, filter 80ms ease;
   }
-  .col:last-child .big:not(.locked) { background: #3A2A12; border: 3px solid var(--c); }
+  .col-shock .big:not(.locked) { background: #3A2A12; border: 3px solid var(--c); }
   .big.pressed { transform: scale(0.92); filter: brightness(1.2); }
   .big.locked {
     background: transparent; border: 2px dashed #4B5563; color: #9AA4AF; cursor: not-allowed;

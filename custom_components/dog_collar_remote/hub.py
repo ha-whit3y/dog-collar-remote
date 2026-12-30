@@ -1,13 +1,19 @@
 """The hub: everything that talks to the ESPHome firmware.
 
 One Hub exists for the integration's config entry ("Dog Collar
-Remote"). Since 2.3 it holds ANY NUMBER OF TRANSMITTERS and ANY NUMBER OF
-COLLARS, both as sub-entries, and any transmitter can send to any collar
-(e.g. use the transmitter in the room the dog is in). The Hub:
+Remote"). It holds any number of each, all as sub-entries:
+
+* Transmitter: a PHYSICAL transmitter (ESP32 + radio board);
+* Remote:      a VIRTUAL transmitter, the handheld remote being reproduced
+               (its model from models.py, and its remote ID);
+* Collar:      belongs to one virtual transmitter, on one of its channels.
+
+Any physical transmitter can send for any virtual one (e.g. use the one in the
+room the dog is in). Below, plain "transmitter" means the physical one. The Hub:
 
 * knows each transmitter's ESPHome node name, so it can call that
   firmware's API actions (esphome.<node>_send / _release / _stop);
-* knows every collar, with its remote ID, channel and SAFETY LIMITS — the
+* knows every collar, with its remote, channel and SAFETY LIMITS — the
   limits are enforced here, before anything reaches a radio, whichever
   transmitter sends;
 * remembers each collar's three levels (the number entities keep it updated);
@@ -40,7 +46,11 @@ from typing import Any
 from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, ConfigEntry
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
@@ -48,9 +58,12 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_CHANNEL,
     CONF_ESPHOME_ENTRY,
+    CONF_KEY,
     CONF_MAX_HOLD,
     CONF_MAX_SHOCK,
+    CONF_MODEL,
     CONF_NODE,
+    CONF_REMOTE,
     CONF_REMOTE_ID,
     CONF_SHOCK_ENABLED,
     DEFAULT_MAX_HOLD,
@@ -62,19 +75,48 @@ from .const import (
     FW_SEND,
     FW_STOP,
     HEARD_SENSOR_NAME,
-    LEVEL_MAX,
-    MODE_BEEP,
     MODE_SHOCK,
-    MODE_VIBRATE,
     MODES,
     RADIO_SENSOR_NAME,
     SIGNAL_COLLAR_UPDATED,
     SIGNAL_TRANSMITTER_UPDATED,
     SUBENTRY_COLLAR,
+    SUBENTRY_REMOTE,
     SUBENTRY_TRANSMITTER,
 )
+from .models import MODELS, RemoteModel
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# =============================================================================
+#  Virtual transmitters (the handheld remotes being reproduced)
+# =============================================================================
+@dataclass
+class Remote:
+    """One handheld remote we imitate, built from its sub-entry."""
+
+    subentry_id: str
+    name: str
+    key: str                          # what its collars point at
+    model: RemoteModel                # what it and its collars can do
+    remote_id: str                    # the ID it sends, e.g. "1A2B3C4D"
+    device_id: str | None = None      # its device in HA (set by __init__.py)
+
+
+def remote_from_subentry(subentry_id: str, title: str, data: dict[str, Any]) -> Remote | None:
+    """Build a Remote; None if this version doesn't know its model (downgrade)."""
+    model = MODELS.get(data[CONF_MODEL])
+    if model is None:
+        _LOGGER.error("%s: unknown remote model '%s'", title, data[CONF_MODEL])
+        return None
+    return Remote(
+        subentry_id=subentry_id,
+        name=title,
+        key=str(data[CONF_KEY]),
+        model=model,
+        remote_id=str(data[CONF_REMOTE_ID]).upper(),
+    )
 
 
 # =============================================================================
@@ -84,21 +126,19 @@ _LOGGER = logging.getLogger(__name__)
 class Collar:
     """One collar, built from its sub-entry plus live state.
 
-    The sub-entry (stored by HA) holds what the user configured: name, remote
-    ID, channel and limits. Everything else here is runtime state.
+    The sub-entry (stored by HA) holds what the user configured: name, virtual
+    transmitter, channel and limits. Everything else here is runtime state.
     """
 
     subentry_id: str
     name: str
-    remote_id: str
+    remote: Remote                    # the virtual transmitter it belongs to
     channel: int
     shock_enabled: bool
     max_shock: int
     max_hold: float
     # Current level per mode. The number entities restore and update these.
-    levels: dict[str, int] = field(
-        default_factory=lambda: {MODE_BEEP: 1, MODE_VIBRATE: 1, MODE_SHOCK: 1}
-    )
+    levels: dict[str, int] = field(default_factory=dict)
     # "Beep 3" style text and time of the last command sent to THIS collar.
     last_sent: str | None = None
     last_sent_at: Any = None
@@ -110,23 +150,38 @@ class Collar:
     # published to the card through the collar sensor's attributes.
     entity_ids: dict[str, str] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        self.levels = {mode: 1 for mode in self.modes} | self.levels
+
+    @property
+    def remote_id(self) -> str:
+        return self.remote.remote_id
+
+    @property
+    def modes(self) -> tuple[str, ...]:
+        """The commands this collar has (from its remote's model)."""
+        return self.remote.model.modes
+
     def level_cap(self, mode: str) -> int:
         """Highest level this collar may receive for `mode`.
 
-        Beep and vibrate are limited only by what the collar accepts (8 / 16);
-        shock is limited by this collar's own Max shock level as well.
+        Beep and vibrate are limited only by what the model accepts; shock is
+        limited by this collar's own Max shock level as well.
         """
+        top = self.remote.model.levels[mode]
         if mode == MODE_SHOCK:
-            return max(1, min(self.max_shock, LEVEL_MAX[MODE_SHOCK]))
-        return LEVEL_MAX[mode]
+            return max(1, min(self.max_shock, top))
+        return top
 
 
-def collar_from_subentry(subentry_id: str, title: str, data: dict[str, Any]) -> Collar:
+def collar_from_subentry(
+    subentry_id: str, title: str, data: dict[str, Any], remote: Remote
+) -> Collar:
     """Build a Collar from a stored sub-entry, filling defaults for old data."""
     return Collar(
         subentry_id=subentry_id,
         name=title,
-        remote_id=str(data[CONF_REMOTE_ID]).upper(),
+        remote=remote,
         channel=int(data[CONF_CHANNEL]),
         shock_enabled=bool(data.get(CONF_SHOCK_ENABLED, DEFAULT_SHOCK_ENABLED)),
         max_shock=int(data.get(CONF_MAX_SHOCK, DEFAULT_MAX_SHOCK)),
@@ -135,7 +190,7 @@ def collar_from_subentry(subentry_id: str, title: str, data: dict[str, Any]) -> 
 
 
 # =============================================================================
-#  Transmitters
+#  Physical transmitters
 # =============================================================================
 @dataclass
 class Transmitter:
@@ -143,7 +198,7 @@ class Transmitter:
 
     subentry_id: str
     name: str
-    node: str                         # ESPHome node name, "-" -> "_"
+    node: str                         # ESPHome node name when added, "-" -> "_"
     esphome_entry_id: str | None      # its config entry in the ESPHome integration
     # Found at start-up among the ESPHome device's entities:
     heard_entity: str | None = None   # "Heard packet" (learn-mode feed)
@@ -177,17 +232,43 @@ class Hub:
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
         self.hass = hass
         self.entry = entry
-        # subentry_id -> Transmitter / Collar
+        # subentry_id -> Transmitter / Remote / Collar
         self.transmitters: dict[str, Transmitter] = {
             sid: transmitter_from_subentry(sid, sub.title, dict(sub.data))
             for sid, sub in entry.subentries.items()
             if sub.subentry_type == SUBENTRY_TRANSMITTER
         }
-        self.collars: dict[str, Collar] = {
-            sid: collar_from_subentry(sid, sub.title, dict(sub.data))
-            for sid, sub in entry.subentries.items()
-            if sub.subentry_type == SUBENTRY_COLLAR
-        }
+        self.remotes: dict[str, Remote] = {}
+        self.collars: dict[str, Collar] = {}
+        for sid, sub in entry.subentries.items():
+            if sub.subentry_type == SUBENTRY_REMOTE:
+                remote = remote_from_subentry(sid, sub.title, dict(sub.data))
+                if remote is not None:
+                    self.remotes[sid] = remote
+        by_key = {r.key: r for r in self.remotes.values()}
+        for sid, sub in entry.subentries.items():
+            if sub.subentry_type != SUBENTRY_COLLAR:
+                continue
+            issue = f"orphan_collar_{sid}"
+            remote = by_key.get(sub.data.get(CONF_REMOTE))
+            if remote is not None:
+                self.collars[sid] = collar_from_subentry(sid, sub.title, dict(sub.data), remote)
+                ir.async_delete_issue(hass, DOMAIN, issue)
+                continue
+            # Its virtual transmitter was deleted. Keep the collar's settings,
+            # but don't use it until it is given another one.
+            ir.async_create_issue(
+                hass, DOMAIN, issue,
+                is_fixable=False,
+                severity=ir.IssueSeverity.WARNING,
+                translation_key="orphan_collar",
+                translation_placeholders={"name": sub.title},
+            )
+        # Issues about collars that have been deleted since.
+        for domain, issue in list(ir.async_get(hass).issues):
+            if domain == DOMAIN and issue.startswith("orphan_collar_"):
+                if issue.removeprefix("orphan_collar_") not in entry.subentries:
+                    ir.async_delete_issue(hass, DOMAIN, issue)
         # The collar that was sent to most recently, for "Stop" with no target.
         self.last_collar_id: str | None = None
         # "Auto-add from remote" flows currently listening. Each is a Future that
@@ -219,8 +300,16 @@ class Hub:
         return None
 
     @callback
+    def _refresh_node(self, tx: Transmitter) -> None:
+        """Use the ESPHome device's current name, in case it was renamed."""
+        es_entry = self.hass.config_entries.async_get_entry(tx.esphome_entry_id or "")
+        if es_entry is not None and (name := es_entry.data.get("device_name")):
+            tx.node = str(name).replace("-", "_")
+
+    @callback
     def _start_transmitter(self, tx: Transmitter) -> None:
         """Follow one transmitter: learn-mode feed, radio chip, online status."""
+        self._refresh_node(tx)
         tx.heard_entity = self._find_esphome_entity(tx, HEARD_SENSOR_NAME, "heard_packet")
         tx.radio_entity = self._find_esphome_entity(tx, RADIO_SENSOR_NAME, "-radio")
 
@@ -287,6 +376,7 @@ class Hub:
 
     async def _async_call_fw(self, tx: Transmitter, action: str, data: dict[str, Any]) -> None:
         """Call one firmware API action, with a readable error if it's missing."""
+        self._refresh_node(tx)
         service = f"{tx.node}_{action}"
         if not self.hass.services.has_service("esphome", service):
             # Either the transmitter is offline / not set up in ESPHome, or it
@@ -338,6 +428,10 @@ class Hub:
         tx = self.get_transmitter(transmitter_id)
         if mode not in MODES:
             raise ServiceValidationError(f"Unknown mode '{mode}'.")
+        if mode not in collar.modes:
+            raise ServiceValidationError(
+                f"{collar.name} has no {mode} ({collar.remote.model.name})."
+            )
 
         # ---- Safety limits: checked HERE, per collar, whatever the transmitter
         if mode == MODE_SHOCK and not collar.shock_enabled:
@@ -427,6 +521,7 @@ class Hub:
                 "collar": collar.name,
                 "subentry_id": collar.subentry_id,
                 "command": text,
+                "remote": collar.remote.name,
                 "transmitter": tx.name,
             },
         )

@@ -7,10 +7,15 @@ from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import ServiceValidationError
-from homeassistant.helpers import device_registry as dr, entity_registry as er
+from homeassistant.helpers import (
+    device_registry as dr,
+    entity_registry as er,
+    issue_registry as ir,
+)
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
 from custom_components.dog_collar_remote.const import DOMAIN
+from custom_components.dog_collar_remote.models import MODELS, RemoteModel
 
 COLLAR_DATA = {
     "remote_id": "1A2B3C4D",
@@ -34,6 +39,28 @@ def _tx_sub(es_entry) -> dict:
     }
 
 
+def _remote_sub(remote_id: str) -> dict:
+    """Sub-entry data for a virtual transmitter (test key: "key-<remote ID>")."""
+    return {
+        "data": {"key": f"key-{remote_id}", "model": "dt612", "remote_id": remote_id},
+        "subentry_type": "remote",
+        "title": f"Remote {remote_id}",
+        "unique_id": f"dt612_{remote_id}",
+    }
+
+
+def _collar_sub(name: str, data: dict) -> dict:
+    """Sub-entry data for a collar; `data` has its remote's ID for convenience."""
+    data = dict(data)
+    key = f"key-{data.pop('remote_id')}"
+    return {
+        "data": {"remote": key, **data},
+        "subentry_type": "collar",
+        "title": name,
+        "unique_id": f"{key}_{data['channel']}",
+    }
+
+
 async def _setup_transmitter(hass: HomeAssistant, esphome_entry, collars: dict[str, dict], more_tx=()):
     """The integration's entry with these transmitter(s) and collars, set up."""
     entry = MockConfigEntry(
@@ -42,10 +69,8 @@ async def _setup_transmitter(hass: HomeAssistant, esphome_entry, collars: dict[s
         unique_id=DOMAIN,
         data={},
         subentries_data=[_tx_sub(esphome_entry), *(_tx_sub(e) for e in more_tx)]
-        + [
-            {"data": data, "subentry_type": "collar", "title": name, "unique_id": f"{data['remote_id']}_{data['channel']}"}
-            for name, data in collars.items()
-        ],
+        + [_remote_sub(rid) for rid in dict.fromkeys(d["remote_id"] for d in collars.values())]
+        + [_collar_sub(name, data) for name, data in collars.items()],
     )
     entry.add_to_hass(hass)
     assert await hass.config_entries.async_setup(entry.entry_id)
@@ -53,13 +78,19 @@ async def _setup_transmitter(hass: HomeAssistant, esphome_entry, collars: dict[s
     return entry
 
 
+def _devices(hass: HomeAssistant) -> list[dr.DeviceEntry]:
+    """Every device of this integration."""
+    (entry,) = hass.config_entries.async_entries(DOMAIN)
+    return dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+
+
 def _collar_device(hass: HomeAssistant, name: str) -> dr.DeviceEntry:
-    return next(d for d in dr.async_get(hass).devices.values() if d.name == name)
+    return next(d for d in _devices(hass) if d.name == name)
 
 
 def _tx_device(hass: HomeAssistant, entry, name: str) -> dr.DeviceEntry:
     sid = next(s.subentry_id for s in entry.subentries.values() if s.subentry_type == "transmitter" and s.title == name)
-    return dr.async_get(hass).async_get_device(identifiers={(DOMAIN, sid)})
+    return next(d for d in _devices(hass) if (DOMAIN, sid) in d.identifiers)
 
 
 async def test_user_flow_creates_entry_with_transmitter(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
@@ -179,7 +210,9 @@ async def test_move_over_from_jugbow(hass: HomeAssistant, esphome_entry, fw_call
 
     result = await hass.config_entries.flow.async_init(DOMAIN, context={"source": SOURCE_USER})
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "move_over"
-    assert result["description_placeholders"] == {"transmitters": esphome_entry.title, "collars": "Rex"}
+    assert result["description_placeholders"] == {
+        "transmitters": esphome_entry.title, "remotes": "Jugbow DT-612", "collars": "Rex"
+    }
     assert hass.config_entries.async_entries("jugbow")            # nothing happens before "Submit"
     result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
     assert result["type"] is FlowResultType.CREATE_ENTRY
@@ -187,37 +220,149 @@ async def test_move_over_from_jugbow(hass: HomeAssistant, esphome_entry, fw_call
 
     assert not hass.config_entries.async_entries("jugbow")
     subs = {s.title: s for s in result["result"].subentries.values()}
-    assert dict(subs["Rex"].data) == data                         # limits unchanged
+    remote = subs["Jugbow DT-612"]                                # the old remote ID, now here
+    assert remote.subentry_type == "remote" and remote.data["remote_id"] == "1A2B3C4D"
+    limits = {k: v for k, v in data.items() if k != "remote_id"}
+    assert dict(subs["Rex"].data) == {"remote": remote.data["key"], **limits}
     assert dict(subs[esphome_entry.title].data) == tx["data"]
     assert hass.states.get("number.rex_beep_level") is not None   # same entity ID as before
     rex = _collar_device(hass, "Rex")
     await hass.services.async_call(DOMAIN, "press", {"collar": rex.id, "mode": "shock", "level": 99}, blocking=True)
     assert fw_calls[-1][1]["level"] == 42                         # and still enforced
+    assert fw_calls[-1][1]["remote_id"] == "1A2B3C4D"
 
 
-async def test_add_collar_subentry_validates(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
-    entry = await _setup_transmitter(hass, esphome_entry, {})
-    result = await hass.config_entries.subentries.async_init(
-        (entry.entry_id, "collar"), context={"source": SOURCE_USER}
+async def _sub_flow(hass: HomeAssistant, entry, kind: str):
+    return await hass.config_entries.subentries.async_init(
+        (entry.entry_id, kind), context={"source": SOURCE_USER}
     )
-    assert result["type"] is FlowResultType.FORM
-    bad = {"name": "Rex", "remote_id": "1A2B3C4", "channel": 1, "shock_enabled": False, "max_shock": 30, "max_hold": 8}
-    result = await hass.config_entries.subentries.async_configure(result["flow_id"], bad)
+
+
+async def test_add_remote_then_collar_by_hand(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    entry = await _setup_transmitter(hass, esphome_entry, {})
+    configure = hass.config_entries.subentries.async_configure
+    # A collar needs a virtual transmitter first.
+    result = await _sub_flow(hass, entry, "collar")
+    assert result["type"] is FlowResultType.ABORT and result["reason"] == "no_remotes"
+
+    result = await _sub_flow(hass, entry, "remote")
+    result = await configure(result["flow_id"], {"model": "dt612", "remote_id": "1A2B3C4"})
     assert result["errors"] == {"remote_id": "invalid_remote_id"}
-    good = {**bad, "remote_id": "1a 2b 3c 4d"}
-    result = await hass.config_entries.subentries.async_configure(result["flow_id"], good)
+    result = await configure(result["flow_id"], {"model": "dt612", "remote_id": "1a 2b 3c 4d"})
     assert result["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
-    sub = next(s for s in entry.subentries.values() if s.subentry_type == "collar")
-    assert sub.title == "Rex" and sub.data["remote_id"] == "1A2B3C4D"
-    # The reload after adding created the collar's entities.
+    (remote,) = [s for s in entry.subentries.values() if s.subentry_type == "remote"]
+    assert remote.title == "Jugbow DT-612" and remote.data["remote_id"] == "1A2B3C4D"
+    # The same remote again is refused.
+    result = await _sub_flow(hass, entry, "remote")
+    result = await configure(result["flow_id"], {"model": "dt612", "remote_id": "1A2B3C4D"})
+    assert result["errors"] == {"base": "remote_in_use"}
+
+    collar = {"name": "Rex", "remote": remote.data["key"], "channel": 1,
+              "shock_enabled": False, "max_shock": 30, "max_hold": 8}
+    result = await _sub_flow(hass, entry, "collar")
+    result = await configure(result["flow_id"], collar)
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
     assert hass.states.get("number.rex_beep_level") is not None
+    # Its channel is taken now.
+    result = await _sub_flow(hass, entry, "collar")
+    result = await configure(result["flow_id"], {**collar, "name": "Bella"})
+    assert result["errors"] == {"base": "collar_in_use"}
+
+
+async def test_three_device_types(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """Collars are children of their virtual transmitter, not of the ESP32."""
+    entry = await _setup_transmitter(
+        hass, esphome_entry, {"Rex": COLLAR_DATA, "Bella": {**COLLAR_DATA, "channel": 2}}
+    )
+    remote = _collar_device(hass, "Remote 1A2B3C4D")
+    assert (remote.manufacturer, remote.model, remote.serial_number) == ("Jugbow", "DT-612", "1A2B3C4D")
+    assert remote.via_device_id is None
+    for name in ("Rex", "Bella"):
+        assert _collar_device(hass, name).via_device_id == remote.id
+    assert _tx_device(hass, entry, "Collar Transmitter").via_device_id is None
+
+
+async def test_edit_remote_id_keeps_collars(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    entry = await _setup_transmitter(hass, esphome_entry, {"Rex": COLLAR_DATA})
+    sid = next(s.subentry_id for s in entry.subentries.values() if s.subentry_type == "remote")
+    result = await entry.start_subentry_reconfigure_flow(hass, sid)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"], {"model": "dt612", "remote_id": "4C12A0E7", "name": "Blue remote"}
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    rex = _collar_device(hass, "Rex")
+    assert _collar_device(hass, "Blue remote").id == rex.via_device_id
+    await hass.services.async_call(DOMAIN, "press", {"collar": rex.id, "mode": "beep"}, blocking=True)
+    assert fw_calls[-1][1]["remote_id"] == "4C12A0E7"
+
+
+async def test_deleted_remote_keeps_collar_settings(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """The collar is out of use with a Repairs notice, until it gets another remote."""
+    entry = await _setup_transmitter(
+        hass, esphome_entry, {"Rex": COLLAR_DATA, "Bella": {**COLLAR_DATA, "remote_id": "4C12A0E7"}}
+    )
+    by_title = {s.title: s for s in entry.subentries.values()}
+    rex = by_title["Rex"].subentry_id
+    hass.config_entries.async_remove_subentry(entry, by_title["Remote 1A2B3C4D"].subentry_id)
+    await hass.async_block_till_done()
+    issues = ir.async_get(hass)
+    assert issues.async_get_issue(DOMAIN, f"orphan_collar_{rex}") is not None
+    assert rex in entry.subentries and rex not in entry.runtime_data.collars
+
+    result = await entry.start_subentry_reconfigure_flow(hass, rex)
+    result = await hass.config_entries.subentries.async_configure(
+        result["flow_id"],
+        {"name": "Rex", "remote": "key-4C12A0E7", "channel": 2,
+         "shock_enabled": False, "max_shock": 30, "max_hold": 8},
+    )
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, f"orphan_collar_{rex}") is None
+    assert rex in entry.runtime_data.collars
+
+
+async def test_esphome_device_renamed(hass: HomeAssistant, esphome_entry, fw_calls, fw_calls2) -> None:
+    """Renaming the ESPHome device changes its action names; we follow."""
+    entry = await _setup_transmitter(hass, esphome_entry, {"Rex": COLLAR_DATA})
+    hass.config_entries.async_update_entry(
+        esphome_entry, data={**esphome_entry.data, "device_name": "collar-kitchen"}
+    )
+    rex = _collar_device(hass, "Rex")
+    await hass.services.async_call(DOMAIN, "press", {"collar": rex.id, "mode": "beep"}, blocking=True)
+    assert fw_calls2 and not fw_calls
+    # And its name here can be changed.
+    sid = next(s.subentry_id for s in entry.subentries.values() if s.subentry_type == "transmitter")
+    result = await entry.start_subentry_reconfigure_flow(hass, sid)
+    result = await hass.config_entries.subentries.async_configure(result["flow_id"], {"name": "Kitchen"})
+    assert result["reason"] == "reconfigure_successful"
+    await hass.async_block_till_done()
+    assert entry.subentries[sid].title == "Kitchen"
+    assert _tx_device(hass, entry, "Kitchen").name == "Kitchen"
+
+
+async def test_model_without_shock(hass: HomeAssistant, esphome_entry, fw_calls, monkeypatch) -> None:
+    """A collar only gets what its model can do."""
+    beeper = RemoteModel("dt612", (("Test", "Beeper"),), 2, {"beep": 4, "vibrate": 10})
+    monkeypatch.setitem(MODELS, "dt612", beeper)
+    await _setup_transmitter(hass, esphome_entry, {"Rex": {**COLLAR_DATA, "shock_enabled": True}})
+    assert hass.states.get("number.rex_beep_level").attributes["max"] == 4
+    assert hass.states.get("number.rex_shock_level") is None
+    assert hass.states.get("button.rex_shock") is None
+    attrs = hass.states.get("sensor.rex_last_command").attributes
+    assert attrs["modes"] == ["beep", "vibrate"] and attrs["shock_enabled"] is False
+    rex = _collar_device(hass, "Rex")
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "press", {"collar": rex.id, "mode": "shock"}, blocking=True)
+    assert not fw_calls
 
 
 async def test_press_limits_and_hold(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
     await _setup_transmitter(hass, esphome_entry, {"Rex": COLLAR_DATA})
     dev = _collar_device(hass, "Rex")
-    assert dev.model == "1A2B3C4D · channel 1"
+    assert dev.model == "DT-612 · channel 1"
 
     # Dial says beep 3 -> press sends beep 3, no hold.
     await hass.services.async_call("number", "set_value", {"entity_id": "number.rex_beep_level", "value": 3}, blocking=True)
@@ -276,7 +421,7 @@ async def test_discovery_adds_collar(hass: HomeAssistant, esphome_entry, fw_call
     await hass.async_block_till_done()
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert len(flows) == 1
-    assert flows[0]["context"]["title_placeholders"]["name"] == "4C12A0E7 · channel 2"
+    assert flows[0]["context"]["title_placeholders"]["name"] == "Jugbow DT-612 · channel 2"
 
     result = await hass.config_entries.flow.async_configure(
         flows[0]["flow_id"], {"name": "Bella", "shock_enabled": False, "max_shock": 20, "max_hold": 5}
@@ -295,7 +440,7 @@ async def test_reconfigure_collar(hass: HomeAssistant, esphome_entry, fw_calls) 
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
-        {"name": "Rex", "remote_id": "1A2B3C4D", "channel": 1, "shock_enabled": True, "max_shock": 45, "max_hold": 3},
+        {"name": "Rex", "remote": "key-1A2B3C4D", "channel": 1, "shock_enabled": True, "max_shock": 45, "max_hold": 3},
     )
     assert result["type"] is FlowResultType.ABORT and result["reason"] == "reconfigure_successful"
     await hass.async_block_till_done()
@@ -332,7 +477,9 @@ async def test_learn_from_remote(hass: HomeAssistant, esphome_entry, fw_calls) -
     await hass.async_block_till_done()
     result = await hass.config_entries.subentries.async_configure(result["flow_id"])
     assert result["type"] is FlowResultType.FORM and result["step_id"] == "found"
-    assert result["description_placeholders"] == {"remote_id": "4C12A0E7", "channel": "2"}
+    assert result["description_placeholders"] == {
+        "model": "Jugbow DT-612", "remote_id": "4C12A0E7", "channel": "2"
+    }
     result = await hass.config_entries.subentries.async_configure(
         result["flow_id"],
         {"name": "Bella", "shock_enabled": False, "max_shock": 20, "max_hold": 5},
@@ -343,8 +490,11 @@ async def test_learn_from_remote(hass: HomeAssistant, esphome_entry, fw_calls) -
     entry = hass.config_entries.async_get_entry(entry.entry_id)
     bella = next(s for s in entry.subentries.values() if s.title == "Bella")
     assert bella.subentry_type == "collar"
+    # That remote was new, so it was added too.
+    remote = next(s for s in entry.subentries.values() if s.data.get("remote_id") == "4C12A0E7")
+    assert remote.title == "Jugbow DT-612"
     assert dict(bella.data) == {
-        "remote_id": "4C12A0E7", "channel": 2, "shock_enabled": False, "max_shock": 20, "max_hold": 5.0,
+        "remote": remote.data["key"], "channel": 2, "shock_enabled": False, "max_shock": 20, "max_hold": 5.0,
     }
     # The press went to the dialog, not to a Discovered card.
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)

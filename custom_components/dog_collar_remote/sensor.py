@@ -6,7 +6,7 @@ State: the last command sent to this collar, e.g. "Vibrate 5" or "Stop".
 
 Attributes: everything the dashboard card needs to draw this collar, so the
 card can find every collar by itself (it looks for `dog_collar: true`):
-name, remote ID, channel, its limits, current levels, the IDs of its level
+name, model, remote ID, channel, commands, its limits, current levels, the IDs of its level
 dials, and its device ID (what the dog_collar_remote.press / release / stop services take).
 """
 
@@ -22,7 +22,7 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import DogCollarRemoteConfigEntry
-from .const import DOMAIN, LEVEL_MAX, MODE_SHOCK, MODES, SIGNAL_TRANSMITTER_UPDATED
+from .const import DOMAIN, MODE_SHOCK, SIGNAL_TRANSMITTER_UPDATED
 from .entity import CollarEntity
 from .hub import Hub, Transmitter
 
@@ -56,6 +56,10 @@ class CollarSensor(CollarEntity, SensorEntity):
         return {
             "dog_collar": True,                     # the card's marker
             "collar_name": c.name,
+            # Its virtual transmitter: name, model and every name that's sold under.
+            "remote_name": c.remote.name,
+            "remote_model": c.remote.model.name,
+            "sold_as": c.remote.model.names,
             "remote_id": c.remote_id,
             "channel": c.channel,
             # Device ID: what dog_collar_remote.press / release / stop take as `collar`.
@@ -66,21 +70,23 @@ class CollarSensor(CollarEntity, SensorEntity):
                 if c.last_transmitter in self.hub.transmitters
                 else None
             ),
+            # What this collar can do; the card shows only these.
+            "modes": list(c.modes),
             # Limits (set on the integration page, per collar).
-            "shock_enabled": c.shock_enabled,
-            "max_shock": c.level_cap(MODE_SHOCK),
+            "shock_enabled": c.shock_enabled and MODE_SHOCK in c.modes,
+            "max_shock": c.level_cap(MODE_SHOCK) if MODE_SHOCK in c.modes else 0,
             "max_hold": c.max_hold,
             # Dials: current level, top of the range, and the entity to set.
             "levels": dict(c.levels),
-            "level_max": {m: c.level_cap(m) for m in MODES},
-            "protocol_max": dict(LEVEL_MAX),
-            "level_entities": {m: c.entity_ids.get(f"{m}_level") for m in MODES},
+            "level_max": {m: c.level_cap(m) for m in c.modes},
+            "protocol_max": dict(c.remote.model.levels),
+            "level_entities": {m: c.entity_ids.get(f"{m}_level") for m in c.modes},
             "last_sent_at": c.last_sent_at.isoformat() if c.last_sent_at else None,
         }
 
 
 class TransmitterSensor(SensorEntity):
-    """Is this transmitter's firmware online? Plus its details for the card."""
+    """Is this physical transmitter's firmware online? Plus its details for the card."""
 
     _attr_has_entity_name = True
     _attr_should_poll = False

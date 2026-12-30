@@ -3,17 +3,19 @@
 How the pieces fit:
 
     Config entry = "Dog Collar Remote". There is one; it holds:
-    Transmitter  = a sub-entry: one ESPHome device running this project's firmware
-                   (ESP32 + CC1101 or SX127x; firmware 3.0+ reports which).
-                   Add as many as you like ("Add transmitter").
-    Collar       = a sub-entry: a name, the remote ID and channel the collar
-                   obeys, and its own safety limits.
-                   ANY transmitter can send to ANY collar.
+    Transmitter  = the PHYSICAL transmitter: one ESPHome device running this
+                   project's firmware (ESP32 + CC1101 or SX127x).
+    Remote       = the VIRTUAL transmitter: the handheld remote being
+                   reproduced. Its model (models.py) and its remote ID.
+    Collar       = belongs to one virtual transmitter: a name, a channel and
+                   its own safety limits.
+                   All three are sub-entries and devices; add as many as you
+                   like. ANY physical transmitter can send for ANY virtual one.
+    Models       = models.py: what each kind of remote is called and can do.
     Hub          = hub.py; the one place that enforces the limits, picks the
                    transmitter and calls the firmware.
     Card         = frontend/dog-collar-remote-card.js, served by this integration
                    and added to the dashboard as  type: custom:dog-collar-remote-card
-                   (a transmitter dropdown appears when there are two or more).
 
 Coming from the old "jugbow" integration (2.3.1 and older)? legacy.py moves
 its transmitters and collars over when this one is added.
@@ -26,12 +28,11 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from types import MappingProxyType
 
 import voluptuous as vol
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState, ConfigSubentry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ServiceValidationError
@@ -45,15 +46,11 @@ from .const import (
     ATTR_LEVEL,
     ATTR_MODE,
     ATTR_TRANSMITTER,
-    CONF_ESPHOME_ENTRY,
-    CONF_NODE,
     DOMAIN,
-    ENTRY_TITLE,
     MODES,
     SERVICE_PRESS,
     SERVICE_RELEASE,
     SERVICE_STOP,
-    SUBENTRY_TRANSMITTER,
     VERSION,
 )
 from .hub import Hub
@@ -156,15 +153,9 @@ def _own_identifier(hass: HomeAssistant, device_id: str) -> tuple[dr.DeviceEntry
 @callback
 def _resolve_collar(hass: HomeAssistant, device_id: str) -> tuple[Hub, str]:
     """Turn a collar's device ID into (the Hub, the collar's sub-entry ID)."""
-    device, subentry_id = _own_identifier(hass, device_id)
-    for entry_id in device.config_entries:
-        entry = hass.config_entries.async_get_entry(entry_id)
-        if (
-            entry is not None
-            and entry.domain == DOMAIN
-            and entry.state is ConfigEntryState.LOADED
-            and subentry_id in entry.runtime_data.collars
-        ):
+    _device, subentry_id = _own_identifier(hass, device_id)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.state is ConfigEntryState.LOADED and subentry_id in entry.runtime_data.collars:
             return entry.runtime_data, subentry_id
     raise ServiceValidationError("That device is not one of your collars (or it isn't loaded).")
 
@@ -176,7 +167,7 @@ def _resolve_transmitter(hub: Hub, device_id: str | None) -> str | None:
         return None
     _device, subentry_id = _own_identifier(hub.hass, device_id)
     if subentry_id not in hub.transmitters:
-        raise ServiceValidationError("That device is not a Collar transmitter.")
+        raise ServiceValidationError("That device is not one of your physical transmitters.")
     return subentry_id
 
 
@@ -184,11 +175,11 @@ def _resolve_transmitter(hub: Hub, device_id: str | None) -> str | None:
 #  Set-up / unload
 # =============================================================================
 async def async_setup_entry(hass: HomeAssistant, entry: DogCollarRemoteConfigEntry) -> bool:
-    """Set up every transmitter and every collar."""
+    """Set up every physical transmitter, virtual transmitter and collar."""
     hub = Hub(hass, entry)
     entry.runtime_data = hub
 
-    # Each transmitter as a device (on the integration page, under its
+    # Each physical transmitter as a device (on the integration page, under its
     # sub-entry). hub.async_start() adds the radio chip to the model.
     dev_reg = dr.async_get(hass)
     for tx in hub.transmitters.values():
@@ -202,6 +193,36 @@ async def async_setup_entry(hass: HomeAssistant, entry: DogCollarRemoteConfigEnt
             sw_version=VERSION,
         )
         tx.device_id = device.id
+
+    # Each virtual transmitter as a device...
+    for remote in hub.remotes.values():
+        device = dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            config_subentry_id=remote.subentry_id,
+            identifiers={(DOMAIN, remote.subentry_id)},
+            name=remote.name,
+            manufacturer=remote.model.brands,
+            model=remote.model.number,
+            serial_number=remote.remote_id,
+            sw_version=VERSION,
+        )
+        remote.device_id = device.id
+
+    # ...and each collar, as a child ("connected via") of its virtual
+    # transmitter. The link is set with a separate update because that works
+    # the same on every supported Home Assistant version.
+    for collar in hub.collars.values():
+        device = dev_reg.async_get_or_create(
+            config_entry_id=entry.entry_id,
+            config_subentry_id=collar.subentry_id,
+            identifiers={(DOMAIN, collar.subentry_id)},
+            name=collar.name,
+            manufacturer=collar.remote.model.brands,
+            # Second line on the device page: the model and channel.
+            model=f"{collar.remote.model.number} · channel {collar.channel}",
+            sw_version=VERSION,
+        )
+        dev_reg.async_update_device(device.id, via_device_id=collar.remote.device_id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     hub.async_start()
@@ -225,9 +246,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: DogCollarRemoteConfigEn
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: DogCollarRemoteConfigEntry, device: dr.DeviceEntry
 ) -> bool:
-    """Allow deleting a stale device (not a current collar or transmitter)."""
-    hub = entry.runtime_data
+    """Allow deleting a stale device (not one that is still set up)."""
     return not any(
-        ident[0] == DOMAIN and (ident[1] in hub.collars or ident[1] in hub.transmitters)
-        for ident in device.identifiers
+        ident[0] == DOMAIN and ident[1] in entry.subentries for ident in device.identifiers
     )
