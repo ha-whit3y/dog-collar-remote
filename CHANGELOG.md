@@ -1,6 +1,6 @@
 # Changelog
 
-## Firmware 3.1.0 — 2026-12-29 (branch `multi-radio`, not released)
+## Firmware 3.1.0 — 2026-12-29
 - **Pin change, both radios: MISO is now D4 (GPIO5) and MOSI is D5 (GPIO6)**,
   instead of D9 / D10. On one board those two pins never responded, with
   every wire good; the cause isn't known. An existing build must move the two
@@ -8,22 +8,22 @@
 - Wiring diagrams redrawn for the new pins.
 - The SX127x package is tested with a Ra-02 and a real collar.
 
-## Firmware 3.0.4 — 2026-12-29 (branch `multi-radio`, not released)
+## Firmware 3.0.4 — 2026-12-29
 - **Wire test** sensor: while the radio doesn't answer, shows live which header
   pins are low, so touching GND to a pad on the radio module shows which XIAO
   pin it reaches. The board keeps asking the radio and restarts by itself once
   it answers.
 
-## Firmware 3.0.3 — 2026-12-28 (branch `multi-radio`, not released)
+## Firmware 3.0.3 — 2026-12-28
 - Radio boot check: when the radio doesn't answer, searches every combination
   of header pins for it and reports what each pin is connected to.
 
-## Firmware 3.0.2 — 2026-12-28 (branch `multi-radio`, not released)
+## Firmware 3.0.2 — 2026-12-28
 - WiFi back to ESPHome's defaults: removed `power_save_mode: none` (added in
   1.4.1, suspected of causing the connection drops) and 3.0.1's lower
   transmit power.
 
-## Firmware 3.0.1 — 2026-12-28 (branch `multi-radio`, not released)
+## Firmware 3.0.1 — 2026-12-28
 - **Radio boot check**: waits up to 3 s for the radio to answer before the
   radio component starts (it used to get one try and then stayed off until a
   reboot). If there is no answer it looks for swapped SPI wires and an
@@ -31,7 +31,7 @@
 - SX127x SPI clock lowered from 8 MHz to 1 MHz, for hand-soldered wiring.
 - Example device YAML: WiFi transmit power lowered to 8.5 dBm.
 
-## Integration 2.3.0 — 2026-12-29 (branch `multi-radio`, not released)
+## Integration 2.3.0 — 2026-12-29
 - **Several transmitters, any collar.** The integration is now one entry,
   "Jugbow Dog Collar Remote", holding transmitters and collars side by side.
   **Add transmitter** on the integration page adds another ESPHome

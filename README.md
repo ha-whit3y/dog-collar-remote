@@ -121,7 +121,7 @@ Module notes:
 2. Solder the 10 µF capacitor across the radio's 3.3 V and GND pins, right at the module.
 3. Fit the 433 MHz antenna before powering up (transmitting without an antenna can damage the radio), and plug the WiFi antenna into the XIAO.
 4. Flash the firmware and add the integration (next section). A new board's first flash is over USB.
-5. Press **Radio self-test** (transmitter's device page, Diagnostic) with the ESPHome log open: it checks the radio answers and is set up.
+5. Look at **Radio check** (transmitter's device page, Diagnostic): `OK` means the radio answers. If it says `NO ANSWER`, touch a GND wire to each signal pad on the radio module (never its 3.3 V pad) and watch **Wire test**, which shows the XIAO pin that pad really reaches. For more detail, press **Radio self-test** (transmitter's device page, Diagnostic) with the ESPHome log open: it checks the radio answers and is set up.
 6. If the collar misses some commands, sweep **RF frequency trim** (Configuration) while sending beeps, and keep the middle of the range where every beep lands. Radio crystals are often 10–30 kHz off.
 
 ## Install

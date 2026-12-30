@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # =============================================================================
-#  extract_and_test.py — jugbow-ha firmware v3.0.0
+#  extract_and_test.py — jugbow-ha firmware v3.1.0
 #  Tests the protocol C++ EXACTLY as it ships in esphome/jugbow/core.yaml
 #  (encode, decode, remote-ID parsing) and radio-cc1101.yaml (its frame).
 #

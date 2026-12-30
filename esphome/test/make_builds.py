@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # =============================================================================
-#  make_builds.py — jugbow-ha firmware v3.0.0
+#  make_builds.py — jugbow-ha firmware v3.1.0
 #  Writes one test build per radio, build-<radio>.yaml, from the real device
 #  file (esphome/jugbow-transmitter.yaml) with its GitHub package swapped for
 #  the local files in this checkout, plus a secrets.yaml with throwaway

@@ -1,6 +1,6 @@
 # =============================================================================
 #  jugbow-transmitter.yaml — Jugbow dog-collar transmitter for Home Assistant
-#  jugbow-ha firmware v3.0.2
+#  jugbow-ha firmware v3.1.0
 #
 #  Copy this file into the ESPHome Device Builder (or your ESPHome folder),
 #  pick YOUR RADIO on the one marked line below, and install.
@@ -34,7 +34,7 @@ substitutions:
 packages:
   jugbow:
     url: https://github.com/ha-whit3y/jugbow-ha
-    ref: main                   # or a release tag such as v3.0.2, to pin a version
+    ref: main                   # or a release tag, to pin a version
     refresh: 1d
     files:
       - esphome/jugbow/core.yaml
