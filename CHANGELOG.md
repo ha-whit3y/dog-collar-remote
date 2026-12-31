@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.0.1 — 2026-12-31
+
+- The HapTop DT-613 (3 collars, Amazon model AC133-GN) is the same product as
+  the Jugbow DT-612, so it's now listed as another name of that model.
+
 ## 3.0.0 — 2026-12-30
 
 **The project is now called Dog Collar Remote** (it was Jugbow Dog Collar

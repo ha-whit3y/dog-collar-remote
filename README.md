@@ -10,7 +10,7 @@ radio module, running ESPHome. Two kinds of radio work: the CC1101 and the SX127
 
 | Collar | Functions | Status |
 |---|---|---|
-| Jugbow DT-612 (2-channel remote) | Beep, vibrate, shock | Tested |
+| Jugbow DT-612 (2 collars), also sold as HapTop DT-613 (3 collars, Amazon model AC133-GN) | Beep, vibrate, shock | Tested; the HapTop remote was heard and recognized |
 
 These collars are often sold under several brand names. Only models that were
 tested with a real collar are listed. More are planned.

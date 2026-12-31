@@ -57,9 +57,13 @@ DT612 = RemoteModel(
     key="dt612",
     sold_as=(
         ("Jugbow", "DT-612"),
+        # The 3-collar set (Amazon model number AC133-GN). It is the same product:
+        # it even has Jugbow logos on it, and its remote is heard the same way.
+        ("HapTop", "DT-613"),
         # Confirmed identical under another brand? Add it here: ("Brand", "Model"),
     ),
-    # The 2-dog remote uses channels 1 and 2. The packet has room for more.
+    # The 2-collar remote uses channels 1-2, the 3-collar one 1-3. The packet
+    # has room for more.
     channels=8,
     levels={MODE_BEEP: 8, MODE_VIBRATE: 16, MODE_SHOCK: 99},
 )

@@ -41,7 +41,7 @@
  * No build step and no external libraries: plain Web Components.
  */
 
-const CARD_VERSION = "3.0.0";
+const CARD_VERSION = "3.0.1";
 
 // Every command, in display order, with its look. A collar shows only the ones
 // its model has (the "modes" attribute).

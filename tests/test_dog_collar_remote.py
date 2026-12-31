@@ -277,7 +277,9 @@ async def test_three_device_types(hass: HomeAssistant, esphome_entry, fw_calls) 
         hass, esphome_entry, {"Rex": COLLAR_DATA, "Bella": {**COLLAR_DATA, "channel": 2}}
     )
     remote = _collar_device(hass, "Remote 1A2B3C4D")
-    assert (remote.manufacturer, remote.model, remote.serial_number) == ("Jugbow", "DT-612", "1A2B3C4D")
+    assert (remote.manufacturer, remote.model, remote.serial_number) == (
+        "Jugbow / HapTop", "DT-612", "1A2B3C4D"
+    )
     assert remote.via_device_id is None
     for name in ("Rex", "Bella"):
         assert _collar_device(hass, name).via_device_id == remote.id

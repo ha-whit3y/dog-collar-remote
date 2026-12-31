@@ -12,7 +12,7 @@ from typing import Final
 #  Identity
 # -----------------------------------------------------------------------------
 DOMAIN: Final = "dog_collar_remote" # folder name, service prefix, entity platform
-VERSION: Final = "3.0.0"            # keep in step with manifest.json
+VERSION: Final = "3.0.1"            # keep in step with manifest.json
 
 # The integration has ONE config entry ("Dog Collar Remote") holding three kinds
 # of sub-entry, each shown as a device:
