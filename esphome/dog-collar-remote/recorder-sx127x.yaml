@@ -1,0 +1,236 @@
+# =============================================================================
+#  esphome/dog-collar-remote/recorder-sx127x.yaml — dog-collar-remote v3.2.0
+#  OPTIONAL add-on for SX127x transmitters (e.g. Ra-02): records the signal of
+#  an UNKNOWN collar remote, so support for it can be written.
+#
+#  You only need this to add a new kind of collar. Add it to the "files:" list
+#  of your device YAML, record, and take it out again.
+#
+#  HOW IT WORKS
+#    Many collar remotes use OOK: they switch the carrier on and off. So the
+#    signal can be read from the signal STRENGTH alone. While recording, this
+#    reads the radio's RSSI register about every 30 us for 150 ms after a
+#    button press, and turns that into a list of times:
+#        1400,750,250,750,...   = 1400 us on, 750 us off, 250 us on, ...
+#    No extra wire is needed (the radio's DIO2 pin isn't used).
+#    A remote that uses FSK instead never switches off: its recording is one
+#    long "on". That tells us it needs another approach.
+#
+#  HOW TO USE IT
+#    1. Turn on the switch "Signal recorder". It turns itself off after
+#       ${rec_minutes} minutes.
+#    2. Press remote buttons within a meter or two, one second apart.
+#       "Recorder status" counts up by one for each press.
+#    3. Call the action esphome.<node>_recorder_dump: every recording is sent
+#       to Home Assistant as an event, esphome.collar_recording.
+#    Recordings are kept in memory only (the newest ${rec_keep}), until a restart.
+#
+#  WHILE RECORDING the radio listens on another frequency, so your own collars'
+#  remotes aren't heard. IT NEVER TRANSMITS anything by itself.
+# =============================================================================
+
+substitutions:
+  rec_minutes: "20"            # the switch turns itself off after this long
+  rec_keep: "40"               # recordings kept in memory
+  rec_ms: "150"                # length of one recording: 2-3 repeats of a packet
+
+globals:
+  - id: rec_items              # one string per recording
+    type: std::vector<std::string>
+  - id: rec_total              # recordings since boot (numbers the items)
+    type: int
+    initial_value: "0"
+  - id: rec_floor              # background noise, in half dB below 0 (240 = -120 dBm)
+    type: float
+    initial_value: "220"
+  - id: rec_last_signal        # millis() when a signal was last seen
+    type: uint32_t
+    initial_value: "0"
+  - id: rec_index              # next item to send in recorder_dump
+    type: int
+    initial_value: "0"
+
+# ---- Settings ------------------------------------------------------------------
+number:
+  # Where to listen. The receiver is 400 kHz wide, so it needn't be exact.
+  - platform: template
+    id: rec_khz
+    name: Recorder frequency
+    icon: mdi:sine-wave
+    entity_category: config
+    unit_of_measurement: kHz
+    mode: box
+    min_value: 433000
+    max_value: 434800
+    step: 10
+    initial_value: 433920
+    optimistic: true
+    on_value:
+      - if:
+          condition:
+            switch.is_on: rec_on
+          then:
+            - script.execute: rec_tune
+
+switch:
+  - platform: template
+    id: rec_on
+    name: Signal recorder
+    icon: mdi:record-rec
+    entity_category: config
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - script.execute: rec_tune
+      - script.execute: rec_auto_off
+    turn_off_action:
+      # Every radio setting back to normal: listen for our own remotes again.
+      - script.stop: rec_auto_off
+      - lambda: "id(radio).configure();"
+      - script.execute: radio_retune
+      - text_sensor.template.publish:
+          id: rec_status
+          state: !lambda 'return "Off, " + to_string(id(rec_items).size()) + " recorded";'
+
+text_sensor:
+  - platform: template
+    id: rec_status
+    name: Recorder status
+    icon: mdi:record-rec
+    entity_category: diagnostic
+    update_interval: never
+
+script:
+  # ---- Tune to "Recorder frequency" and make the RSSI reading fast ------------
+  - id: rec_tune
+    then:
+      - lambda: |-
+          id(radio).retune((uint32_t) (id(rec_khz).state * 1000.0f));
+          // RegRssiConfig (0x0E): average only 2 samples (default 8), so the
+          // reading follows on/off changes quickly.
+          id(radio).write_register(0x0E | 0x80, 0x00);
+          id(rec_floor) = 220;
+          ESP_LOGI("recorder", "Listening on %.3f MHz", id(rec_khz).state / 1000.0f);
+      - text_sensor.template.publish:
+          id: rec_status
+          state: !lambda 'return "Listening, " + to_string(id(rec_items).size()) + " recorded";'
+
+  - id: rec_auto_off
+    mode: restart
+    then:
+      - delay: ${rec_minutes}min
+      - switch.turn_off: rec_on
+
+  # ---- Send every recording to Home Assistant, one event each -----------------
+  - id: rec_dump
+    mode: single
+    then:
+      - lambda: "id(rec_index) = 0;"
+      - while:
+          condition:
+            lambda: "return id(rec_index) < (int) id(rec_items).size();"
+          then:
+            - homeassistant.event:
+                event: esphome.collar_recording
+                data:
+                  item: !lambda "return to_string(id(rec_index) + 1) + \"/\" + to_string(id(rec_items).size());"
+                  recording: !lambda "return id(rec_items)[id(rec_index)];"
+            - lambda: "id(rec_index)++;"
+            - delay: 100ms
+
+api:
+  actions:
+    - action: recorder_dump
+      then:
+        - script.execute: rec_dump
+    - action: recorder_clear
+      then:
+        - lambda: "id(rec_items).clear();"
+        - text_sensor.template.publish:
+            id: rec_status
+            state: "Cleared"
+
+# ---- The recorder itself -------------------------------------------------------
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          if (!id(rec_on).state) return;
+          auto *r = id(radio);
+          // RegRssiValue (0x11) = strength in half dB below 0: SMALLER = STRONGER.
+          auto rssi = [&]() -> uint8_t { return r->read_register(0x11); };
+
+          // ---- 1. Is something sending? Look for up to 1 ms (an "off" gap of
+          //         the signal is shorter than that) ----
+          uint8_t best = 255;
+          uint32_t t0 = micros();
+          while (micros() - t0 < 1000) best = std::min(best, rssi());
+          // At least 15 dB above the noise, and stronger than -85 dBm.
+          bool signal = best < id(rec_floor) - 30 && best < 170;
+          if (!signal) {
+            id(rec_floor) += ((float) best - id(rec_floor)) * 0.02f;   // follow slowly
+            return;
+          }
+          // A held button repeats: only record again after 400 ms of silence.
+          uint32_t now = millis();
+          bool fresh = now - id(rec_last_signal) > 400;
+          id(rec_last_signal) = now;
+          if (!fresh) return;
+
+          // ---- 2. Read the strength as fast as possible ----
+          // Kept as (time, strength); static so it isn't on the small stack.
+          static std::vector<std::pair<uint32_t, uint8_t>> s;
+          s.clear();
+          s.reserve(8000);
+          t0 = micros();
+          uint32_t t = 0;
+          while ((t = micros() - t0) < ${rec_ms} * 1000u && s.size() < 8000) s.emplace_back(t, rssi());
+          App.feed_wdt();
+          if (s.size() < 100) return;
+
+          // ---- 3. On or off? The limit is halfway between strongest and weakest ----
+          uint8_t strong = 255, weak = 0;
+          for (auto &x : s) {
+            strong = std::min(strong, x.second);
+            weak = std::max(weak, x.second);
+          }
+          // Less than 10 dB apart: never switched off, so probably FSK.
+          bool steady = weak - strong < 20;
+          int limit = (strong + weak) / 2;
+
+          // ---- 4. Times between changes; blips under 70 us are ignored ----
+          std::vector<uint32_t> d;
+          bool level = steady || s[0].second < limit;
+          bool first = level;
+          uint32_t since = 0;
+          for (size_t i = 1; i < s.size() && !steady; i++) {
+            bool on = s[i].second < limit;
+            if (on == level) continue;
+            uint32_t len = s[i].first - since;
+            if (len < 70 && !d.empty()) {        // blip: undo the last change
+              since = s[i].first - len - d.back();
+              d.pop_back();
+            } else {
+              d.push_back(len);
+              since = s[i].first;
+            }
+            level = on;
+          }
+          d.push_back(s.back().first - since);
+
+          // ---- 5. Keep it as text: "#1 433920kHz -40dBm/-112dBm 30us on:1400,750,..." ----
+          id(rec_total)++;
+          char head[96];
+          snprintf(head, sizeof(head), "#%d %dkHz %.0f/%.0fdBm %.0fus %s%s:", id(rec_total), (int) id(rec_khz).state,
+                   -strong / 2.0f, -weak / 2.0f, (float) s.back().first / s.size(), steady ? "steady " : "",
+                   first ? "on" : "off");
+          std::string out = head;
+          for (size_t i = 0; i < d.size() && out.size() < 2500; i++) {
+            if (i) out += ",";
+            out += to_string(d[i]);
+          }
+          id(rec_items).push_back(out);
+          if (id(rec_items).size() > ${rec_keep}) id(rec_items).erase(id(rec_items).begin());
+          ESP_LOGI("recorder", "%s... (%d changes)", out.substr(0, 120).c_str(), (int) d.size());
+          id(rec_status).publish_state("Listening, " + to_string(id(rec_items).size()) + " recorded");
+          id(rec_last_signal) = millis();
