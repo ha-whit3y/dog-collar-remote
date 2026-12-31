@@ -35,7 +35,7 @@ from .const import (
     SUBENTRY_REMOTE,
     SUBENTRY_TRANSMITTER,
 )
-from .models import DT612
+from .models import DT61
 
 LEGACY_DOMAIN = "jugbow"
 
@@ -53,7 +53,7 @@ def legacy_subentries(hass: HomeAssistant) -> list[dict[str, Any]]:
     seen: set[tuple[str, str | None]] = set()      # two old entries may overlap
 
     # Remote ID -> key of its virtual transmitter. The old integration only
-    # knew the DT-612.
+    # knew this one model.
     keys: dict[str, str] = {}
 
     def remote_key(remote_id: str) -> str:
@@ -61,9 +61,9 @@ def legacy_subentries(hass: HomeAssistant) -> list[dict[str, Any]]:
             keys[remote_id] = secrets.token_hex(8)
             add(
                 SUBENTRY_REMOTE,
-                DT612.name if len(keys) == 1 else f"{DT612.name} ({remote_id})",
-                f"{DT612.key}_{remote_id}",
-                {CONF_KEY: keys[remote_id], CONF_MODEL: DT612.key, CONF_REMOTE_ID: remote_id},
+                DT61.name if len(keys) == 1 else f"{DT61.name} ({remote_id})",
+                f"{DT61.key}_{remote_id}",
+                {CONF_KEY: keys[remote_id], CONF_MODEL: DT61.key, CONF_REMOTE_ID: remote_id},
             )
         return keys[remote_id]
 

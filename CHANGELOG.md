@@ -2,8 +2,11 @@
 
 ## 3.0.1 — 2026-12-31
 
-- The HapTop DT-613 (3 collars, Amazon model AC133-GN) is the same product as
-  the Jugbow DT-612, so it's now listed as another name of that model.
+- The Jugbow DT-612 (2 collars) and HapTop DT-613 (3 collars, Amazon model
+  AC133-GN) are the same product, so they are one model now: **DT-61(2/3)**.
+- New virtual transmitters are named after the model, without a brand. Existing
+  ones keep the name they have.
+- Channels go up to 3, the most any of these remotes has.
 
 ## 3.0.0 — 2026-12-30
 

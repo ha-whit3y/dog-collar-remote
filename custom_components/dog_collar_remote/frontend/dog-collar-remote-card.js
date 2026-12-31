@@ -13,7 +13,7 @@
  *
  * What it shows (layout "E" from the design canvas):
  *   - a menu of every collar: its NAME, with its virtual transmitter
- *     (e.g. "Jugbow DT-612") and channel under it
+ *     (e.g. "DT-61(2/3)") and channel under it
  *   - a "Send through" menu of every PHYSICAL transmitter: any of them can send to
  *     any collar, so pick the one nearest the dog. Each shows its radio chip
  *     and whether it's online.

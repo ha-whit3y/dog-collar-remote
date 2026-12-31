@@ -79,7 +79,7 @@
             "name": "Name (optional)"
           },
           "data_description": {
-            "model": "What the remote is sold as. The same remote can have several names.",
+            "model": "What the remote is sold as. The same remote is sold under several brands.",
             "remote_id": "e.g. 1A2B3C4D. Shown as \"Last heard remote ID\" on the physical transmitter.",
             "name": "Empty = the model's name."
           }
@@ -93,7 +93,7 @@
             "name": "Name (optional)"
           },
           "data_description": {
-            "model": "What the remote is sold as. The same remote can have several names.",
+            "model": "What the remote is sold as. The same remote is sold under several brands.",
             "remote_id": "e.g. 1A2B3C4D. Shown as \"Last heard remote ID\" on the physical transmitter.",
             "name": "Empty = the model's name."
           }

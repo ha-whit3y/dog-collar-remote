@@ -201,7 +201,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DogCollarRemoteConfigEnt
             config_subentry_id=remote.subentry_id,
             identifiers={(DOMAIN, remote.subentry_id)},
             name=remote.name,
-            manufacturer=remote.model.brands,
+            manufacturer=remote.model.maker,
             model=remote.model.number,
             serial_number=remote.remote_id,
             sw_version=VERSION,
@@ -217,7 +217,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DogCollarRemoteConfigEnt
             config_subentry_id=collar.subentry_id,
             identifiers={(DOMAIN, collar.subentry_id)},
             name=collar.name,
-            manufacturer=collar.remote.model.brands,
+            manufacturer=collar.remote.model.maker,
             # Second line on the device page: the model and channel.
             model=f"{collar.remote.model.number} · channel {collar.channel}",
             sw_version=VERSION,

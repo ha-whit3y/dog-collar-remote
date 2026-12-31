@@ -427,7 +427,7 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders={
                 "remote_id": remote_id,
                 "channel": str(channel),
-                "model": HEARD_MODEL.name,
+                "model": HEARD_MODEL.full_name,
                 "transmitter": self._discovered.get("heard_by", entry.title),
             },
         )
@@ -517,8 +517,8 @@ class RemoteSubentryFlow(ConfigSubentryFlow):
                 )
 
         models = [
-            # Every name it's sold under, so people find theirs.
-            selector.SelectOptionDict(value=m.key, label=" / ".join(m.names))
+            # With every brand it's sold under, so people find theirs.
+            selector.SelectOptionDict(value=m.key, label=m.full_name)
             for m in MODELS.values()
         ]
         schema = {
@@ -703,7 +703,7 @@ class LearnSubentryFlow(ConfigSubentryFlow):
         assert self._heard is not None
         remote_id, channel = self._heard
         placeholders = {
-            "model": HEARD_MODEL.name, "remote_id": remote_id, "channel": str(channel)
+            "model": HEARD_MODEL.full_name, "remote_id": remote_id, "channel": str(channel)
         }
 
         existing = heard_collar(self._transmitter(), remote_id, channel)

@@ -6,7 +6,7 @@ collars can do, and everything else follows from it: which entities a collar
 gets, how far its dials go, and which buttons the dashboard card shows.
 
 Same remote, different brand on the box? These collars are widely sold as
-white label. Don't add a second model then: add the name to `sold_as`.
+white label. Don't add a second model then: add the brand to `brands`.
 
 Rule: only models that were tested with a real collar go in here.
 """
@@ -22,30 +22,26 @@ from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE
 class RemoteModel:
     """What one kind of handheld remote (and its collars) can do."""
 
-    key: str                                # stored in the config; never change it
-    sold_as: tuple[tuple[str, str], ...]    # (brand, model number), first = main name
-    channels: int                           # highest channel its protocol allows
-    levels: dict[str, int]                  # command -> highest level, in display order
+    key: str                    # stored in the config; never change it
+    number: str                 # model number, without a brand: "DT-61(2/3)"
+    brands: tuple[str, ...]     # everyone who sells it
+    channels: int               # highest channel its remote has
+    levels: dict[str, int]      # command -> highest level, in display order
 
     @property
     def name(self) -> str:
-        """Main name, e.g. "Jugbow DT-612"."""
-        return " ".join(self.sold_as[0])
+        """Default name of a virtual transmitter: the model number, no brand."""
+        return self.number
 
     @property
-    def names(self) -> list[str]:
-        """Every name it's sold under."""
-        return [" ".join(n) for n in self.sold_as]
+    def maker(self) -> str:
+        """All brands, e.g. "Jugbow / HapTop"."""
+        return " / ".join(self.brands)
 
     @property
-    def brands(self) -> str:
-        """All brands, for the device page: "Jugbow" or "Jugbow / Other"."""
-        return " / ".join(dict.fromkeys(brand for brand, _ in self.sold_as))
-
-    @property
-    def number(self) -> str:
-        """Model number of the main name, e.g. "DT-612"."""
-        return self.sold_as[0][1]
+    def full_name(self) -> str:
+        """Brands and number, so people recognize theirs."""
+        return f"{self.maker} {self.number}"
 
     @property
     def modes(self) -> tuple[str, ...]:
@@ -53,23 +49,20 @@ class RemoteModel:
         return tuple(self.levels)
 
 
-DT612 = RemoteModel(
+# One remote, sold in several packs. The number on the box is DT-61 plus the
+# number of collars in it: DT-612 (2 collars), DT-613 (3). Tested: a Jugbow
+# DT-612 and a HapTop DT-613 (Amazon model AC133-GN, with Jugbow logos on it).
+# NOT the same: the DT-61C, which has other level ranges.
+DT61 = RemoteModel(
     key="dt612",
-    sold_as=(
-        ("Jugbow", "DT-612"),
-        # The 3-collar set (Amazon model number AC133-GN). It is the same product:
-        # it even has Jugbow logos on it, and its remote is heard the same way.
-        ("HapTop", "DT-613"),
-        # Confirmed identical under another brand? Add it here: ("Brand", "Model"),
-    ),
-    # The 2-collar remote uses channels 1-2, the 3-collar one 1-3. The packet
-    # has room for more.
-    channels=8,
+    number="DT-61(2/3)",
+    brands=("Jugbow", "HapTop"),    # another brand, confirmed identical? Add it here
+    channels=3,
     levels={MODE_BEEP: 8, MODE_VIBRATE: 16, MODE_SHOCK: 99},
 )
 
-MODELS: dict[str, RemoteModel] = {m.key: m for m in (DT612,)}
+MODELS: dict[str, RemoteModel] = {m.key: m for m in (DT61,)}
 
 # The model of anything the firmware's "Heard packet" sensor reports. It only
-# decodes the DT-612's signal for now, so there is nothing to choose yet.
-HEARD_MODEL = DT612
+# decodes the DT-61's signal for now, so there is nothing to choose yet.
+HEARD_MODEL = DT61

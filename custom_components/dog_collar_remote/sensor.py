@@ -56,10 +56,10 @@ class CollarSensor(CollarEntity, SensorEntity):
         return {
             "dog_collar": True,                     # the card's marker
             "collar_name": c.name,
-            # Its virtual transmitter: name, model and every name that's sold under.
+            # Its virtual transmitter: name, model and every brand that sells it.
             "remote_name": c.remote.name,
             "remote_model": c.remote.model.name,
-            "sold_as": c.remote.model.names,
+            "brands": list(c.remote.model.brands),
             "remote_id": c.remote_id,
             "channel": c.channel,
             # Device ID: what dog_collar_remote.press / release / stop take as `collar`.

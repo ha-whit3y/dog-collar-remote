@@ -10,7 +10,7 @@ radio module, running ESPHome. Two kinds of radio work: the CC1101 and the SX127
 
 | Collar | Functions | Status |
 |---|---|---|
-| Jugbow DT-612 (2 collars), also sold as HapTop DT-613 (3 collars, Amazon model AC133-GN) | Beep, vibrate, shock | Tested; the HapTop remote was heard and recognized |
+| **DT-61(2/3)**: DT-612 (2 collars) and DT-613 (3 collars), sold by Jugbow and HapTop | Beep, vibrate, shock | Tested: Jugbow DT-612. HapTop DT-613 (Amazon model AC133-GN): same product, its remote is recognized |
 
 These collars are often sold under several brand names. Only models that were
 tested with a real collar are listed. More are planned.
@@ -38,11 +38,11 @@ This repository has these parts:
 | Device | What it is | Example |
 |---|---|---|
 | **Physical transmitter** | The ESP32 and its radio board. Not tied to any brand | Collar Transmitter |
-| **Virtual transmitter** | The handheld remote being reproduced: its model and its remote ID | Jugbow DT-612 |
+| **Virtual transmitter** | The handheld remote being reproduced: its model and its remote ID | DT-61(2/3) |
 | **Collar** | Belongs to one virtual transmitter, on one of its channels. Has a name and its own safety limits | Rex, channel 1 |
 
 ```
- Virtual transmitter "Jugbow DT-612"      Physical transmitters
+ Virtual transmitter "DT-61(2/3)"         Physical transmitters
    ├── collar Rex    (channel 1)            ├── House    (ESP32 + Ra-02)
    └── collar Bella  (channel 2)            └── Workshop (ESP32 + CC1101)
 ```
