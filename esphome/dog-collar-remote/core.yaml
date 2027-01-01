@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/core.yaml — dog-collar-remote firmware v3.3.0, shared core
+#  esphome/dog-collar-remote/core.yaml — dog-collar-remote firmware v3.3.1, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -699,6 +699,18 @@ script:
                   id(last_sent).publish_state("TX FAILED (" + id(g_tx_error) + ")");
                 }
 
+  # ---- A signal nobody knows: show it, at most once every 2 seconds ----
+  - id: unknown_signal
+    parameters:
+      what: string
+    then:
+      - lambda: |-
+          static uint32_t last = 0;
+          if (last != 0 && millis() - last < 2000) return;
+          last = millis();
+          ESP_LOGD("collar", "Unknown signal: %s", what.c_str());
+          id(unknown_text).publish_state(what.substr(0, 250));
+
   # ---------------------------------------------------------------------------
   #  cx_rx: the radio package saw an on/off or FSK signal. times = microseconds,
   #  on and off (FSK: high and low) in turn, starting with "on". Looks for a
@@ -777,8 +789,13 @@ script:
           }
           uint8_t b[5];
           if (!cx_decode(times, b)) {
-            ESP_LOGD("collar", "RX: a signal on the second frequency, not a known collar (%u changes, %.0f dBm)",
-                     (unsigned) times.size(), rssi);
+            // Say what was seen: the number of changes, the strength and the
+            // first times, so an unknown or damaged signal can be looked into.
+            std::string text = to_string(times.size()) + " changes, " + to_string((int) rssi) + " dBm:";
+            size_t from = 0;                         // start at a long pulse, if there is one
+            for (size_t i = 0; i + 20 < times.size(); i += 2) if (times[i] > 1000) { from = i; break; }
+            for (size_t i = from; i < times.size() && text.size() < 230; i++) text += " " + to_string(times[i]);
+            id(unknown_signal).execute(text);
             return;
           }
           id(ook_ok_at) = millis();                  // known: don't report this press twice
@@ -973,6 +990,15 @@ text_sensor:
     id: last_sent
     name: Last sent
     icon: mdi:send
+    update_interval: never
+
+  # For troubleshooting: the last signal on the second frequency (433.92 MHz)
+  # that wasn't a known remote. Neighbours' sensors show up here too.
+  - platform: template
+    id: unknown_text
+    name: Last unknown signal
+    icon: mdi:help-rhombus-outline
+    entity_category: diagnostic
     update_interval: never
 
   # ---- Learn mode ----

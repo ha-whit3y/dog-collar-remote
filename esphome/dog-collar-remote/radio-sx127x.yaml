@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/radio-sx127x.yaml — dog-collar-remote firmware v3.3.0
+#  esphome/dog-collar-remote/radio-sx127x.yaml — dog-collar-remote firmware v3.3.1
 #  Radio package: Semtech SX1276 / SX1277 / SX1278 in FSK mode
 #  (e.g. Ai-Thinker Ra-01 / Ra-02, HopeRF RFM95 / RFM96 / RFM98 — use a
 #  433 MHz version: Ra-02 and RFM96/98 are; Ra-01 is too).
@@ -144,22 +144,36 @@ interval:
 
           // ---- 2. Over to the other frequency; react fast to changes ----
           const float trim = id(rf_trim).state;
-          r->retune((uint32_t) ((${ook_frequency_khz} + trim) * 1000.0f));
+          // No automatic gain or frequency correction here: they latch onto the
+          // signal and pull the receiver away from where it has to listen.
+          const uint8_t rx_config = r->read_register(0x0D), lna = r->read_register(0x0C);
+          const uint8_t detector = r->read_register(0x1F);
+          r->write_register(0x0D | 0x80, 0x00);              // RegRxConfig
+          r->write_register(0x1F | 0x80, 0x0A);              // RegPreambleDetect: off
+          r->write_register(0x0C | 0x80, 0x60);              // RegLna: 12 dB less, remotes are close
           r->write_register(0x0E | 0x80, 0x00);              // RegRssiConfig: average 2 readings
+          r->retune((uint32_t) ((${ook_frequency_khz} + trim) * 1000.0f));
           delayMicroseconds(400);                            // receiver settles
           // RegRssiValue (0x11) = strength in half dB below 0: SMALLER = STRONGER.
           auto rssi = [&]() -> uint8_t { return r->read_register(0x11); };
           uint8_t best = 255, worst = 0;
+          uint8_t seen[64];
+          int n = 0;
           uint32_t t0 = micros();
-          while (micros() - t0 < 1300) {                     // one whole bit: has an on and an off
-            uint8_t v = rssi();
+          while (micros() - t0 < 1300 && n < 64) {           // one whole bit: has an on and an off
+            uint8_t v = seen[n++] = rssi();
             best = std::min(best, v);
             worst = std::max(worst, v);
           }
-          // Stronger than -85 dBm, and on and off at least 15 dB apart; or
-          // strong all the time, which is an FSK remote.
-          bool signal = best < 170 && worst - best >= 30;
-          bool steady = best < 170 && worst - best < 20;
+          int strong = 0;                                    // readings within 10 dB of the strongest
+          for (int i = 0; i < n; i++) strong += seen[i] < best + 20;
+          // Stronger than -85 dBm, and: strong nearly all the time = an FSK
+          // remote (an on/off one is on for 73% of the time at most, and a stray
+          // reading or two doesn't matter), else on and off 15 dB apart.
+          const bool steady_level = strong * 100 >= n * 85;
+          bool steady = best < 170 && steady_level;
+          bool signal = best < 170 && !steady_level && worst - best >= 30;
+          const uint8_t wide_best = best, wide_worst = worst;
           if ((signal || steady) && millis() - id(ook_ok_at) < 400) {
             id(ook_ok_at) = millis();                        // the same press, still held
             signal = steady = false;
@@ -181,7 +195,13 @@ interval:
               worst = std::max(worst, v);
             }
             signal = best < 170 && worst - best >= 30;
-            if (!signal) next_try = millis() + 150;
+            if (!signal) {
+              next_try = millis() + 150;
+              char text[96];
+              snprintf(text, sizeof(text), "steady %.0f/%.0f dBm, upper %.0f/%.0f dBm", -wide_best / 2.0f,
+                       -wide_worst / 2.0f, -best / 2.0f, -worst / 2.0f);
+              id(unknown_signal).execute(text);
+            }
           }
 
           // ---- 3. Time the changes for 2.5 packets ----
@@ -209,12 +229,15 @@ interval:
             }
             App.feed_wdt();
             next_try = millis() + 150;                       // not known? try again soon
-            if (t.size() >= 82) id(cx_rx).execute(t, -best / 2.0f);
+            id(cx_rx).execute(t, -best / 2.0f);
           }
 
           // ---- 4. Back to waiting for the DT-61's packets ----
           if (narrow) r->write_register(0x12 | 0x80, rx_bw);
           r->write_register(0x0E | 0x80, 0x02);              // the chip's default: 8 readings
+          r->write_register(0x0D | 0x80, rx_config);
+          r->write_register(0x1F | 0x80, detector);
+          r->write_register(0x0C | 0x80, lna);
           r->retune((uint32_t) ((${rf_frequency_khz} + trim) * 1000.0f));
 
 script:

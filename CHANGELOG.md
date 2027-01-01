@@ -3,7 +3,7 @@
 ## 3.1.0 — in testing
 
 - **SLOPEHILL 880** collars (also known as CaiXianlin): beep, vibrate, light
-  and shock on 3 channels. Needs firmware 3.3.0 and, for now, a transmitter
+  and shock on 3 channels. Needs firmware 3.3.1 and, for now, a transmitter
   with an SX127x radio (e.g. Ra-02).
 - **BLACKDOG OT9** collars: beep, vibrate, light and shock on 2 channels. Same
   requirements.
@@ -11,7 +11,7 @@
   remote ID empty when adding a virtual transmitter to make a new one.
 - Pressing a remote now also tells which kind it is.
 - The card shows Light, and no dial for commands without a level.
-- Firmware 3.3.0: new action `transmit`; optional add-on
+- Firmware 3.3.1: new action `transmit`; optional add-on
   `recorder-sx127x.yaml`, to record the signal of unknown remotes.
 
 ## 3.0.1 — 2026-12-31
