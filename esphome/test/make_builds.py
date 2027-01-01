@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # =============================================================================
-#  make_builds.py — dog-collar-remote firmware v3.2.0
+#  make_builds.py — dog-collar-remote firmware v3.4.0
 #  Writes one test build per radio, build-<radio>.yaml, from the real device
 #  file (esphome/collar-transmitter.yaml) with its GitHub package swapped for
 #  the local files in this checkout, plus a secrets.yaml with throwaway
@@ -23,7 +23,10 @@ if not pkg_re.search(device):
 for radio in RADIOS:
     local = ("packages:\n"
              "  core: !include ../dog-collar-remote/core.yaml\n"
-             f"  radio: !include ../dog-collar-remote/radio-{radio}.yaml\n\n")
+             f"  radio: !include ../dog-collar-remote/radio-{radio}.yaml\n"
+             # The optional recorder add-on is compiled along with its radio.
+             + ("  recorder: !include ../dog-collar-remote/recorder-sx127x.yaml\n" if radio == "sx127x" else "")
+             + "\n")
     text = pkg_re.sub(local, device, count=1)
     text = text.replace("name: collar-transmitter", f"name: collar-{radio}", 1)
     (here / f"build-{radio}.yaml").write_text(

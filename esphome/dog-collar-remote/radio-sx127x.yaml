@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/radio-sx127x.yaml — dog-collar-remote firmware v3.2.0
+#  esphome/dog-collar-remote/radio-sx127x.yaml — dog-collar-remote firmware v3.4.0
 #  Radio package: Semtech SX1276 / SX1277 / SX1278 in FSK mode
 #  (e.g. Ai-Thinker Ra-01 / Ra-02, HopeRF RFM95 / RFM96 / RFM98 — use a
 #  433 MHz version: Ra-02 and RFM96/98 are; Ra-01 is too).
@@ -87,7 +87,301 @@ sx127x:
           pkt: !lambda "return std::vector<int>(x.begin(), x.end());"
           rssi: !lambda "return rssi;"
 
+# -----------------------------------------------------------------------------
+#  On/off (OOK) signals, for the caixianlin protocol
+#
+#  SENDING: the radio is set up again for OOK, sends the pattern from its own
+#  clock, and goes back to FSK when the command is over.
+#  LISTENING: the two kinds of remote use different frequencies, and the radio
+#  hears only one at a time. So it waits for FSK packets, and about 15 times a
+#  second looks at the other frequency for 2 ms. An on/off signal there shows in
+#  the signal strength. It doesn't look while an FSK packet is coming in: that
+#  starts with 220 ms of preamble, which the radio reports after a few ms.
+# -----------------------------------------------------------------------------
+globals:
+  - id: ook_ready              # is the radio set up for OOK right now?
+    type: bool
+    initial_value: "false"
+  - id: pattern_ready          # which pattern it is set up for (g_pattern)
+    type: int
+    initial_value: "0"
+  - id: ook_pause              # the recorder add-on has the radio
+    type: bool
+    initial_value: "false"
+  - id: g_tx_timeout           # the last radio_try_send ran into a timeout
+    type: bool
+    initial_value: "false"
+  - id: fsk_was_set_up         # radio_fsk_setup ran (the recorder must tune again)
+    type: bool
+    initial_value: "false"
+
+interval:
+  # ---- Command over? Back to FSK, listening ----
+  - interval: 50ms
+    then:
+      - if:
+          condition:
+            lambda: "return id(ook_ready) && !id(cx_sequence).is_running();"
+          then:
+            - script.execute: radio_fsk_setup
+
+  # ---- Look for on/off signals on the other frequency ----
+  - interval: 65ms
+    then:
+      - lambda: |-
+          static uint32_t busy_since = 0;
+          // When the last signal was looked into, and how long to wait before
+          // the next time: 400 ms after a known one (a held button), longer
+          // and longer if nothing can be made of it, as each look takes 130 ms.
+          static uint32_t last_try = 0, gap = 0, fails = 0;
+          static int quiet = 0;                              // looks in a row without a signal
+          auto *r = id(radio);
+          if (!id(g_radio_ok) || id(ook_ready) || id(ook_pause) || r->is_transmitting()) {
+            busy_since = 0;
+            return;
+          }
+          // A packet has arrived and waits to be fetched: leave the radio alone.
+          if (r->read_register(0x3F) & 0x04) return;         // RegIrqFlags2: PayloadReady
+          auto due = [&]() { return (uint32_t) (millis() - last_try) >= gap; };
+          auto no_luck = [&]() {
+            last_try = millis();
+            gap = fails < 2 ? 150 : fails < 4 ? 500 : 2000;
+            fails++;
+          };
+
+          // ---- 1. Is an FSK packet coming in? RegIrqFlags1 (0x3E), bit 1 =
+          //         "preamble seen". Then stay here, but for 260 ms at most (a
+          //         packet takes 245): noise can set that bit as well, and
+          //         coming back from the other frequency clears it. ----
+          uint32_t now = millis();
+          if (r->read_register(0x3E) & 0x02) {
+            if (busy_since == 0) busy_since = now ? now : 1;
+            if (now - busy_since < 260) return;
+          }
+          busy_since = 0;
+
+          // ---- 2. Over to the other frequency; react fast to changes ----
+          const float trim = id(rf_trim).state;
+          // No automatic gain or frequency correction here: they latch onto the
+          // signal and pull the receiver away from where it has to listen.
+          const uint8_t rx_config = r->read_register(0x0D), lna = r->read_register(0x0C);
+          const uint8_t detector = r->read_register(0x1F);
+          r->write_register(0x0D | 0x80, 0x00);              // RegRxConfig
+          r->write_register(0x1F | 0x80, 0x0A);              // RegPreambleDetect: off
+          r->write_register(0x0C | 0x80, 0x60);              // RegLna: 12 dB less, remotes are close
+          r->write_register(0x0E | 0x80, 0x00);              // RegRssiConfig: average 2 readings
+          r->retune((uint32_t) ((${ook_frequency_khz} + trim) * 1000.0f));
+          delayMicroseconds(400);                            // receiver settles
+          // RegRssiValue (0x11) = strength in half dB below 0: SMALLER = STRONGER.
+          auto rssi = [&]() -> uint8_t { return r->read_register(0x11); };
+          uint8_t best = 255, worst = 0;
+          uint8_t seen[64];
+          int n = 0;
+          uint32_t t0 = micros();
+          while (micros() - t0 < 1300 && n < 64) {           // one whole bit: has an on and an off
+            uint8_t v = seen[n++] = rssi();
+            best = std::min(best, v);
+            worst = std::max(worst, v);
+          }
+          int strong = 0;                                    // readings within 10 dB of the strongest
+          for (int i = 0; i < n; i++) strong += seen[i] < best + 20;
+          // Stronger than -85 dBm, and: strong nearly all the time = an FSK
+          // remote (an on/off one is on for 73% of the time at most, and a stray
+          // reading or two doesn't matter), else on and off 15 dB apart.
+          const bool steady_level = strong * 100 >= n * 85;
+          bool steady = best < 170 && steady_level;
+          bool signal = best < 170 && !steady_level && worst - best >= 30;
+          const uint8_t wide_best = best, wide_worst = worst;
+          if (!signal && !steady) {
+            gap = 0;                                         // silence: the next signal is new
+            if (quiet < 3 && ++quiet == 3) id(ook_press_over) = true;    // (not just one weak moment)
+            fails = 0;
+          } else {
+            quiet = 0;
+            if (!due()) signal = steady = false;
+          }
+          // FSK: listen with a narrow receiver on the upper of its two
+          // frequencies. There the strength goes up and down with the data.
+          const uint8_t rx_bw = r->read_register(0x12);
+          const bool narrow = steady;
+          if (narrow) {
+            r->write_register(0x12 | 0x80, 0x0C);            // RegRxBw: 25 kHz either side
+            r->retune((uint32_t) ((${ook_frequency_khz} + 36 + trim) * 1000.0f));
+            delayMicroseconds(400);
+            best = 255;
+            worst = 0;
+            t0 = micros();
+            while (micros() - t0 < 2000) {
+              uint8_t v = rssi();
+              best = std::min(best, v);
+              worst = std::max(worst, v);
+            }
+            signal = best < 170 && worst - best >= 30;
+            if (!signal) {
+              no_luck();
+              char text[96];
+              snprintf(text, sizeof(text), "steady %.0f/%.0f dBm, upper %.0f/%.0f dBm", -wide_best / 2.0f,
+                       -wide_worst / 2.0f, -best / 2.0f, -worst / 2.0f);
+              id(unknown_signal).execute(text);
+            }
+          }
+
+          // ---- 3. Time the changes for 2.5 packets ----
+          if (signal) {
+            int limit = (best + worst) / 2;
+            const size_t max_changes = narrow ? 640 : 256;
+            std::vector<int> t;
+            t.reserve(max_changes + 4);
+            bool on = false;
+            uint32_t since = micros();
+            t0 = since;
+            while (micros() - t0 < 130000 && t.size() < max_changes) {
+              bool level = rssi() < limit;
+              uint32_t at = micros();
+              if (level == on) continue;
+              uint32_t len = at - since;
+              if (len < (narrow ? 40u : 70u) && !t.empty()) {                  // a blip: undo the last change
+                since = at - len - t.back();
+                t.pop_back();
+              } else {
+                if (on || !t.empty()) t.push_back(len);      // the list starts with an "on"
+                since = at;
+              }
+              on = level;
+            }
+            App.feed_wdt();
+            const uint32_t before = id(ook_ok_at);
+            id(ook_again) = false;
+            id(cx_rx).execute(t, -best / 2.0f);              // (finishes before it returns)
+            if (id(ook_again)) {
+              gap = 0;                                       // once more, to be sure
+            } else if (id(ook_ok_at) != before) {
+              last_try = millis();
+              gap = 400;
+              fails = 0;
+            } else {
+              no_luck();
+            }
+          }
+
+          // ---- 4. Back to waiting for the DT-61's packets ----
+          if (narrow) r->write_register(0x12 | 0x80, rx_bw);
+          r->write_register(0x0E | 0x80, 0x02);              // the chip's default: 8 readings
+          r->write_register(0x0D | 0x80, rx_config);
+          r->write_register(0x1F | 0x80, detector);
+          r->write_register(0x0C | 0x80, lna);
+          r->retune((uint32_t) ((${rf_frequency_khz} + trim) * 1000.0f));
+
 script:
+  # ---------------------------------------------------------------------------
+  #  radio_ook_send: send the pattern in g_ook, g_ook_count times.
+  #    g_pattern 1 (caixianlin): 62 bytes of on/off bits, as one radio packet.
+  #    g_pattern 2 (smartpet): FSK, lengths of high and low. Longer than the
+  #    radio's 64-byte memory and without any pause between packets, so it's
+  #    sent as one endless radio packet whose memory is topped up on the way.
+  # ---------------------------------------------------------------------------
+  - id: radio_ook_send
+    then:
+      - lambda: |-
+          auto *r = id(radio);
+          if (id(g_pattern) == 2) {
+            // ---- smartpet ----
+            if (!id(ook_ready) || id(pattern_ready) != 2) {
+              r->set_modulation(sx127x::MOD_FSK);
+              r->set_frequency((uint32_t) ((${ook_frequency_khz} + id(rf_trim).state) * 1000.0f));
+              r->set_deviation(20000);
+              r->set_bitrate(38462);               // one step = 26 us
+              r->set_preamble_size(0);
+              r->set_sync_value({});
+              r->set_payload_length(62);           // (replaced by "endless" below)
+              r->set_rx_start(false);
+              r->configure();
+              id(ook_ready) = true;
+              id(pattern_ready) = 2;
+            }
+            // The whole transmission as bits: 1 = high, 0 = low.
+            std::vector<uint8_t> bits;
+            bits.reserve(id(g_ook_count) * 240 + 4);
+            uint8_t acc = 0;
+            int fill = 0;
+            for (int n = 0; n < id(g_ook_count); n++)
+              for (size_t i = 0; i < id(g_ook).size(); i++)
+                for (int k = 0; k < id(g_ook)[i]; k++) {
+                  acc = (acc << 1) | (i % 2 == 0);
+                  if (++fill == 8) { bits.push_back(acc); acc = 0; fill = 0; }
+                }
+            if (fill) bits.push_back(acc << (8 - fill));
+            bits.push_back(0);
+
+            r->set_mode_standby();
+            r->write_register(0x30 | 0x80, 0x00);  // RegPacketConfig1: fixed length, no CRC
+            r->write_register(0x31 | 0x80, 0x40);  // RegPacketConfig2: packet mode
+            r->write_register(0x32 | 0x80, 0x00);  // RegPayloadLength 0 = endless
+            r->write_register(0x35 | 0x80, 0x80 | 31);   // RegFifoThresh: start when not empty, level 31
+            size_t at = 0;
+            while (at < bits.size() && at < 60) r->write_register(0x00 | 0x80, bits[at++]);
+            r->set_mode_tx();
+            // RegIrqFlags2 (0x3F): 0x20 = more than 31 bytes left, 0x40 = empty.
+            // 31 bytes last 6 ms, so there is time to spare for topping up.
+            const uint32_t t0 = millis(), limit = bits.size() * 8 * 26 / 1000 + 50;
+            bool ok = true;
+            while (at < bits.size() && ok) {
+              if (!(r->read_register(0x3F) & 0x20))
+                for (int k = 0; k < 24 && at < bits.size(); k++) r->write_register(0x00 | 0x80, bits[at++]);
+              App.feed_wdt();
+              ok = millis() - t0 < limit;
+            }
+            while (ok && !(r->read_register(0x3F) & 0x40)) ok = millis() - t0 < limit;
+            delayMicroseconds(300);                // the last byte is still going out
+            r->set_mode_standby();
+            id(g_tx_error) = ok ? "" : "SX127x stopped sending";
+            return;
+          }
+
+          // ---- caixianlin ----
+          if (!id(ook_ready) || id(pattern_ready) != 1) {
+            r->set_modulation(sx127x::MOD_OOK);
+            r->set_frequency((uint32_t) ((${ook_frequency_khz} + id(rf_trim).state) * 1000.0f));
+            r->set_bitrate(9574);                  // one pattern step = 104.45 us
+            r->set_preamble_size(0);               // nothing in front of the pattern
+            r->set_sync_value({});
+            r->set_payload_length(62);
+            r->set_rx_start(false);                // don't listen between packets
+            r->configure();
+            id(ook_ready) = true;
+            id(pattern_ready) = 1;
+          }
+          id(g_tx_error) = "";
+          for (int i = 0; i < id(g_ook_count); i++) {
+            auto result = r->transmit_packet(id(g_ook));
+            App.feed_wdt();
+            if (result != sx127x::SX127xError::SX127X_ERROR_NONE) {
+              id(g_tx_error) = "SX127x error " + to_string((int) result);
+              id(radio_fsk_setup).execute();       // start over from known settings
+              break;
+            }
+          }
+
+  # ---------------------------------------------------------------------------
+  #  radio_fsk_setup: every setting back to the sx127x: block above.
+  # ---------------------------------------------------------------------------
+  - id: radio_fsk_setup
+    then:
+      - lambda: |-
+          auto *r = id(radio);
+          r->set_modulation(sx127x::MOD_FSK);
+          r->set_frequency((uint32_t) ((${rf_frequency_khz} + id(rf_trim).state) * 1000.0f));
+          r->set_bitrate(4800);
+          r->set_deviation(47600);
+          r->set_preamble_size(132);
+          r->set_sync_value({0x3A, 0x97, 0xB2, 0x59});
+          r->set_payload_length(10);
+          r->set_rx_start(true);
+          r->configure();
+          id(ook_ready) = false;
+          id(pattern_ready) = 0;
+          id(fsk_was_set_up) = true;
+
   # ---------------------------------------------------------------------------
   #  radio_send: transmit the 10 bytes in g_pkt. On the air: 132 preamble + 4
   #  sync + 10 data bytes = 146 bytes at 4800 baud, about 245 ms.
@@ -97,7 +391,37 @@ script:
     max_runs: 3
     then:
       - lambda: |-
+          id(g_tx_timeout) = false;
+          id(g_tx_error) = "not sent";
+      - if:
+          condition:
+            lambda: "return id(ook_ready) || id(ook_pause);"
+          then:
+            - script.execute: radio_fsk_setup      # was set up for OOK or the recorder
+      # Up to 3 times: a packet that has just come in makes the radio "busy" for
+      # a moment, and a Stop must not get lost because of that. Without any
+      # pause: nothing may come in between, or a shock could go out after its
+      # release. (radio_fsk_setup drops the waiting packet.)
+      - repeat:
+          count: 3
+          then:
+            - if:
+                condition:
+                  lambda: "return !id(g_tx_error).empty() && !id(g_tx_timeout);"
+                then:
+                  - script.execute: radio_try_send
+                  - if:
+                      condition:
+                        lambda: "return !id(g_tx_error).empty();"
+                      then:
+                        - script.execute: radio_fsk_setup
+
+  - id: radio_try_send
+    then:
+      - lambda: |-
           auto result = id(radio).transmit_packet(id(g_pkt).data(), id(g_pkt).size());
+          // After a timeout it may have been sent after all: don't send it twice.
+          id(g_tx_timeout) = result == sx127x::SX127xError::SX127X_ERROR_TIMEOUT;
           if (result == sx127x::SX127xError::SX127X_ERROR_NONE) {
             id(g_tx_error) = "";
           } else {
@@ -111,6 +435,7 @@ script:
   - id: radio_retune
     then:
       - lambda: |-
+          if (id(ook_ready)) return;                 // applied by radio_fsk_setup
           float khz = ${rf_frequency_khz} + id(rf_trim).state;   // kHz
           id(radio).retune((uint32_t) (khz * 1000.0f));          // Hz
           ESP_LOGI("collar", "SX127x at %.3f MHz (trim %+.0f kHz)", khz / 1000.0f, id(rf_trim).state);

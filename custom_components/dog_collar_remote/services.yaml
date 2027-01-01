@@ -10,11 +10,18 @@ press:
       selector:
         device:
           integration: dog_collar_remote
+          entity:
+            integration: dog_collar_remote
+            domain: button
     transmitter:
       required: false
       selector:
         device:
           integration: dog_collar_remote
+          entity:
+            integration: dog_collar_remote
+            domain: sensor
+            device_class: enum
     mode:
       required: true
       selector:
@@ -22,6 +29,7 @@ press:
           options:
             - beep
             - vibrate
+            - light
             - shock
           translation_key: mode
     level:
@@ -44,11 +52,18 @@ release:
       selector:
         device:
           integration: dog_collar_remote
+          entity:
+            integration: dog_collar_remote
+            domain: button
     transmitter:
       required: false
       selector:
         device:
           integration: dog_collar_remote
+          entity:
+            integration: dog_collar_remote
+            domain: sensor
+            device_class: enum
 
 stop:
   fields:
@@ -57,8 +72,15 @@ stop:
       selector:
         device:
           integration: dog_collar_remote
+          entity:
+            integration: dog_collar_remote
+            domain: button
     transmitter:
       required: false
       selector:
         device:
           integration: dog_collar_remote
+          entity:
+            integration: dog_collar_remote
+            domain: sensor
+            device_class: enum

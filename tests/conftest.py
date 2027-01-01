@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -28,7 +29,7 @@ def fake_firmware(hass: HomeAssistant, node: str) -> list[tuple[str, dict]]:
     async def _handler(call: ServiceCall) -> None:
         calls.append((call.service.removeprefix(f"{node}_"), dict(call.data)))
 
-    for action in ("send", "release", "stop"):
+    for action in ("send", "release", "stop", "transmit"):
         hass.services.async_register("esphome", f"{node}_{action}", _handler)
     return calls
 
@@ -49,11 +50,20 @@ def fake_esphome_entry(hass: HomeAssistant, title: str, device_name: str, mac: s
         config_entry=entry, original_name="Heard packet",
         suggested_object_id=f"{node}_heard_packet",
     )
+    hass.states.async_set(f"sensor.{node}_heard_packet", "unknown")      # online, nothing heard yet
+    dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, connections={("mac", mac.lower())}, name=title
+    )
     # Firmware 3.0+: the radio chip it was built for.
     reg.async_get_or_create(
         "sensor", "esphome", f"{mac}-text_sensor-radio",
         config_entry=entry, original_name="Radio",
         suggested_object_id=f"{node}_radio",
+    )
+    reg.async_get_or_create(
+        "sensor", "esphome", f"{mac}-text_sensor-last_sent",
+        config_entry=entry, original_name="Last sent",
+        suggested_object_id=f"{node}_last_sent",
     )
     return entry
 

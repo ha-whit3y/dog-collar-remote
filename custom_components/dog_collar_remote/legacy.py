@@ -21,19 +21,19 @@ import secrets
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import CONF_NAME
 from homeassistant.core import HomeAssistant, callback
 
 from .const import (
     CONF_CHANNEL,
     CONF_ESPHOME_ENTRY,
-    CONF_KEY,
     CONF_MODEL,
     CONF_NODE,
     CONF_REMOTE,
     CONF_REMOTE_ID,
-    SUBENTRY_COLLAR,
-    SUBENTRY_REMOTE,
-    SUBENTRY_TRANSMITTER,
+    KIND_COLLARS,
+    KIND_REMOTES,
+    KIND_TRANSMITTERS,
 )
 from .models import DT61
 
@@ -47,47 +47,53 @@ def legacy_entries(hass: HomeAssistant) -> list[ConfigEntry]:
 
 
 @callback
-def legacy_subentries(hass: HomeAssistant) -> list[dict[str, Any]]:
-    """The old setup as sub-entries for the new entry."""
-    out: list[dict[str, Any]] = []
-    seen: set[tuple[str, str | None]] = set()      # two old entries may overlap
+def legacy_items(hass: HomeAssistant) -> dict[str, dict[str, dict[str, Any]]]:
+    """The old setup as {kind: {new item ID: data}}; empty if there is none."""
+    transmitters: dict[str, dict[str, Any]] = {}
+    remotes: dict[str, dict[str, Any]] = {}
+    collars: dict[str, dict[str, Any]] = {}
+    remote_items: dict[str, str] = {}       # remote ID -> item ID
+    seen: set[tuple[Any, ...]] = set()      # two old entries may overlap
 
-    # Remote ID -> key of its virtual transmitter. The old integration only
-    # knew this one model.
-    keys: dict[str, str] = {}
+    def add_transmitter(name: str, data: dict[str, Any]) -> None:
+        es_id = data.get(CONF_ESPHOME_ENTRY)
+        if ("transmitter", es_id) not in seen:
+            seen.add(("transmitter", es_id))
+            transmitters[secrets.token_hex(8)] = {
+                CONF_NAME: name, CONF_ESPHOME_ENTRY: es_id, CONF_NODE: data[CONF_NODE]
+            }
 
-    def remote_key(remote_id: str) -> str:
-        if remote_id not in keys:
-            keys[remote_id] = secrets.token_hex(8)
-            add(
-                SUBENTRY_REMOTE,
-                DT61.name if len(keys) == 1 else f"{DT61.name} ({remote_id})",
-                f"{DT61.key}_{remote_id}",
-                {CONF_KEY: keys[remote_id], CONF_MODEL: DT61.key, CONF_REMOTE_ID: remote_id},
-            )
-        return keys[remote_id]
-
-    def add(kind: str, title: str, unique_id: str | None, data: dict[str, Any]) -> None:
-        if (kind, unique_id) in seen:
-            return
-        seen.add((kind, unique_id))
-        out.append({"subentry_type": kind, "title": title, "unique_id": unique_id, "data": data})
+    def remote_item(remote_id: str) -> str:
+        """Its virtual transmitter. (The old integration only knew one model.)"""
+        if remote_id not in remote_items:
+            remote_items[remote_id] = item_id = secrets.token_hex(8)
+            remotes[item_id] = {
+                CONF_NAME: DT61.name if len(remote_items) == 1 else f"{DT61.name} ({remote_id})",
+                CONF_MODEL: DT61.key,
+                CONF_REMOTE_ID: remote_id,
+            }
+        return remote_items[remote_id]
 
     for entry in legacy_entries(hass):
         # 2.0-2.2: the entry itself was the transmitter.
         if CONF_NODE in entry.data:
-            es_id = entry.data.get(CONF_ESPHOME_ENTRY)
-            add(SUBENTRY_TRANSMITTER, entry.title, es_id,
-                {CONF_ESPHOME_ENTRY: es_id, CONF_NODE: entry.data[CONF_NODE]})
+            add_transmitter(entry.title, dict(entry.data))
         # 2.3: transmitters are sub-entries. Collars always were.
         for sub in entry.subentries.values():
             data = dict(sub.data)
-            if sub.subentry_type == SUBENTRY_TRANSMITTER:
-                add(SUBENTRY_TRANSMITTER, sub.title, sub.unique_id, data)
-            elif sub.subentry_type == SUBENTRY_COLLAR:
-                key = remote_key(str(data.pop(CONF_REMOTE_ID)).upper())
-                add(SUBENTRY_COLLAR, sub.title, f"{key}_{data[CONF_CHANNEL]}", {CONF_REMOTE: key, **data})
-    return out
+            if sub.subentry_type == "transmitter":
+                add_transmitter(sub.title, data)
+            elif sub.subentry_type == "collar":
+                remote = remote_item(str(data.pop(CONF_REMOTE_ID)).upper())
+                channel = int(data[CONF_CHANNEL])
+                if ("collar", remote, channel) not in seen:
+                    seen.add(("collar", remote, channel))
+                    collars[secrets.token_hex(8)] = {
+                        **data, CONF_NAME: sub.title, CONF_REMOTE: remote, CONF_CHANNEL: channel
+                    }
+    if not transmitters and not collars:
+        return {}
+    return {KIND_TRANSMITTERS: transmitters, KIND_REMOTES: remotes, KIND_COLLARS: collars}
 
 
 async def async_remove_legacy(hass: HomeAssistant) -> None:
