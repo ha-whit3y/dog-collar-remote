@@ -22,7 +22,17 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import DogCollarRemoteConfigEntry
-from .const import DOMAIN, MODE_SHOCK, SIGNAL_TRANSMITTER_UPDATED
+from .const import (
+    CONF_CHANNEL,
+    CONF_GROUP,
+    CONF_MAX_HOLD,
+    CONF_MAX_SHOCK,
+    CONF_SHOCK_ENABLED,
+    DOMAIN,
+    GROUP_PHYSICAL,
+    MODE_SHOCK,
+    SIGNAL_TRANSMITTER_UPDATED,
+)
 from .entity import CollarEntity
 from .hub import Hub, Transmitter
 
@@ -32,17 +42,20 @@ async def async_setup_entry(
     entry: DogCollarRemoteConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
+    """Each group brings its own."""
     hub = entry.runtime_data
-    for collar in hub.collars.values():
-        async_add_entities([CollarSensor(hub, collar)], config_subentry_id=collar.subentry_id)
-    for tx in hub.transmitters.values():
-        async_add_entities([TransmitterSensor(hub, tx)], config_subentry_id=tx.subentry_id)
+    if entry.data[CONF_GROUP] == GROUP_PHYSICAL:
+        async_add_entities(TransmitterSensor(hub, tx) for tx in hub.transmitters.values())
+    else:
+        async_add_entities(CollarSensor(hub, c) for c in hub.collars.values())
 
 
 class CollarSensor(CollarEntity, SensorEntity):
     """What was sent last, plus the collar's details for the card."""
 
     role = "info"
+    id_platform = "sensor"
+    id_suffix = "last_command"
     _attr_translation_key = "last_command"
     _attr_icon = "mdi:dog-service"
 
@@ -63,7 +76,9 @@ class CollarSensor(CollarEntity, SensorEntity):
             "remote_id": c.remote_id,
             "channel": c.channel,
             # Device ID: what dog_collar_remote.press / release / stop take as `collar`.
-            "device_id": self.registry_entry.device_id if self.registry_entry else None,
+            "device_id": c.device_id,
+            # Its virtual transmitter's device (for the card's settings panel).
+            "remote_device_id": c.remote.device_id,
             # Name of the transmitter the last command went out through.
             "last_transmitter": (
                 self.hub.transmitters[c.last_transmitter].name
@@ -72,7 +87,12 @@ class CollarSensor(CollarEntity, SensorEntity):
             ),
             # What this collar can do; the card shows only these.
             "modes": list(c.modes),
-            # Limits (set on the integration page, per collar).
+            # Its settings: the values, and the entities that change them.
+            "setting_entities": {
+                role: c.entity_ids[role]
+                for role in (CONF_SHOCK_ENABLED, CONF_MAX_SHOCK, CONF_MAX_HOLD, CONF_CHANNEL)
+                if role in c.entity_ids
+            },
             "shock_enabled": c.shock_enabled and MODE_SHOCK in c.modes,
             "max_shock": c.level_cap(MODE_SHOCK) if MODE_SHOCK in c.modes else 0,
             "max_hold": c.max_hold,
@@ -98,16 +118,16 @@ class TransmitterSensor(SensorEntity):
     def __init__(self, hub: Hub, tx: Transmitter) -> None:
         self.hub = hub
         self.tx = tx
-        self._attr_unique_id = f"{tx.subentry_id}_status"
+        self._attr_unique_id = f"{tx.item_id}_status"
         # Same identifiers as the device __init__.py creates, so this joins it.
-        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, tx.subentry_id)})
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, tx.item_id)})
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         self.async_on_remove(
             async_dispatcher_connect(
                 self.hass,
-                SIGNAL_TRANSMITTER_UPDATED.format(self.tx.subentry_id),
+                SIGNAL_TRANSMITTER_UPDATED.format(self.tx.item_id),
                 self._updated,
             )
         )
@@ -126,7 +146,9 @@ class TransmitterSensor(SensorEntity):
             "collar_transmitter": True,                # the card's marker
             "transmitter_name": self.tx.name,
             # Device ID: what dog_collar_remote.press / release / stop take as `transmitter`.
-            "device_id": self.registry_entry.device_id if self.registry_entry else None,
+            "device_id": self.tx.device_id,
+            # The same ESP32 in the ESPHome integration.
+            "esphome_device_id": self.tx.esphome_device_id,
             "radio": self.tx.radio_chip,
             "esphome_node": self.tx.node,
             "can_hear": self.tx.heard_entity is not None,

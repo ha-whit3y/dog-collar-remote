@@ -2,18 +2,20 @@
 
 # Dog Collar Remote for Home Assistant
 
-Control dog-training collars (beep, vibrate, shock) from Home Assistant,
+Control dog-training collars (beep, vibrate, light, shock) from Home Assistant,
 through a small DIY 433 MHz transmitter: a Seeed XIAO ESP32-S3 plus a 433 MHz
 radio module, running ESPHome. Two kinds of radio work: the CC1101 and the SX1276/77/78 family (e.g. Ai-Thinker Ra-02).
 
 ### Supported collars
 
-| Collar | Functions | Status |
-|---|---|---|
-| **DT-61(2/3)**: DT-612 (2 collars) and DT-613 (3 collars), sold by Jugbow and HapTop | Beep, vibrate, shock | Tested: Jugbow DT-612. HapTop DT-613 (Amazon model AC133-GN): same product, its remote is recognized |
+| Collar | Functions | Channels | Tested with |
+|---|---|---|---|
+| **DT-61(2/3)**: DT-612 (2 collars) and DT-613 (3 collars), sold by Jugbow and HapTop | Beep, vibrate, shock | 3 | Jugbow DT-612. HapTop DT-613 (Amazon model AC133-GN): same product, its remote is recognized |
+| **880**, sold by SLOPEHILL (made by CaiXianlin) | Beep, vibrate, light, shock | 3 | SLOPEHILL 880, including pairing from Home Assistant. SX127x radio only |
+| **OT9**, sold by BLACKDOG | Beep, vibrate, light, shock | 2 | BLACKDOG OT9: its remote is recognized. SX127x radio only |
 
 These collars are often sold under several brand names. Only models that were
-tested with a real collar are listed. More are planned.
+tested with the real product are listed. More are planned.
 
 This repository has these parts:
 
@@ -28,7 +30,7 @@ This repository has these parts:
 
 ```
  Dashboard card ──► dog_collar_remote.press / release / stop ──► integration (limits) ──►
- ESPHome API action ──► ESP32-S3 + radio ──► 433.62 MHz ──► collar
+ ESPHome API action ──► ESP32-S3 + radio ──► 433 MHz ──► collar
 
  Collar remote pressed nearby ──► "Heard packet" ──► "New collar found" in HA
 ```
@@ -40,6 +42,9 @@ This repository has these parts:
 | **Physical transmitter** | The ESP32 and its radio board. Not tied to any brand | Collar Transmitter |
 | **Virtual transmitter** | The handheld remote being reproduced: its model and its remote ID | DT-61(2/3) |
 | **Collar** | Belongs to one virtual transmitter, on one of its channels. Has a name and its own safety limits | Rex, channel 1 |
+
+The integration page shows them in two groups, **Physical transmitters** and
+**Virtual transmitters**, with each collar listed under its virtual transmitter.
 
 ```
  Virtual transmitter "DT-61(2/3)"         Physical transmitters
@@ -53,15 +58,18 @@ This repository has these parts:
   goes, and so which buttons the card shows. Models are defined in one file,
   [`models.py`](custom_components/dog_collar_remote/models.py). The same remote
   under another brand is another *name* of that model, not another model.
+* **Everything about a device is on its own page**: a collar's channel and
+  safety limits (under Configuration), a virtual transmitter's remote ID.
+  Rename with the pencil; delete from the device's menu. A physical transmitter
+  links to its own device in the ESPHome integration.
 * **Safety limits** (allow shock, max shock level, longest hold) are per
   collar, and the integration enforces them before anything is sent. The
   firmware keeps only the protocol's own maximums as a last safety net.
-* **Adding a collar**: on the integration page, select **Auto-add from remote**
+* **Adding a collar**: on the integration page, select **Add**, then auto-add,
   and press a button on the collar's remote near any physical transmitter. The
   collar is added, and its virtual transmitter too if that remote is new. (A
   remote pressed at any other time shows up as *Discovered* on the
-  Integrations page. To type things in instead, use **Add virtual
-  transmitter**, then **Add collar**.)
+  Integrations page. The same **Add** menu also lets you type things in.)
 * **Holding a button works like the real remote**: press = one packet, hold =
   keeps repeating until you let go (or until the collar's longest-hold limit).
 
@@ -175,9 +183,11 @@ Module notes:
 2. Install **Dog Collar Remote**, then restart Home Assistant.
 3. **Settings → Devices & services → Add integration → Dog Collar Remote**, and
    pick your (first) transmitter.
-4. More ESP32s: on the integration page select **Add physical transmitter**.
-5. Add collars: on the integration page select **Auto-add from remote** and
-   press a button on the collar's remote.
+4. Add collars: on the integration page select **Add**, then auto-add, and press
+   a button on the collar's remote.
+5. More ESP32s: **Add**, then **Physical transmitter**.
+
+Needs Home Assistant 2026.10 or newer.
 
 ### 3. The card
 
@@ -190,6 +200,7 @@ title: Trainer remote
 collar: Rex          # collar shown first (the card remembers your last pick)
 transmitter: Workshop  # physical transmitter selected first (also remembered)
 show_transmitter: false # hide the "Send through" menu (shown by default)
+show_settings: false # hide the gear (only administrators see it)
 ```
 
 The card finds every collar and transmitter by itself. It shows a collar
@@ -198,42 +209,61 @@ through** menu of your physical transmitters (each with its radio chip and
 online / offline), and STOP. In between is a dial and a press-and-hold button
 for each command **that collar has**; the shock dial ends at the collar's limit.
 
-## Entities per collar
+Set a level by dragging the dial's ring, with − and +, or by tapping the number
+and typing one. That only sets the level; the round button sends it.
 
-Each collar is a device, listed under its virtual transmitter. It has these
+The gear shows the settings of the collar, its virtual transmitter and the
+physical transmitter, with a link to each one's page.
+
+## Entities
+
+Each **collar** is a device, listed under its virtual transmitter. It has these
 entities (only for the commands its model has):
 
 | Entity | What it does |
 |---|---|
 | `number.<collar>_beep_level` / `_vibrate_level` / `_shock_level` | The dials (remembered across restarts; shock tops out at the collar's limit) |
-| `button.<collar>_beep` / `_vibrate` / `_shock` | Send once at the dial's level |
-| `button.<collar>_stop` | Interrupt the collar (sends Beep 1) |
-| `sensor.<collar>_last_command` | Last command sent; its attributes feed the card |
+| `button.<collar>_beep` / `_vibrate` / `_light` / `_shock` | Send once at the dial's level |
+| `button.<collar>_stop` | Interrupt the collar (sends a short beep) |
+| `button.<collar>_pair_collar` | Program a collar that is in pairing mode (SLOPEHILL 880) |
+| `sensor.<collar>_last_command` | Last command sent, or `NOT SENT: ...` if the radio couldn't; its attributes feed the card |
+| `switch.<collar>_allow_shock` | Off = no shock is ever sent to this collar |
+| `number.<collar>_max_shock` | No shock above this level is ever sent to this collar |
+| `number.<collar>_longest_hold` | A held button stops repeating after this many seconds; 0 = no repeating |
+| `select.<collar>_channel` | The remote's channel this collar is on |
 
-Each physical transmitter has `sensor.<transmitter>_status`
-(online / offline; attributes: radio chip, device ID) that feeds the card's
-transmitter dropdown. Its model line shows the radio, e.g.
+The last four are its settings. They are ordinary entities, so an automation, or
+a dashboard you put them on, can change them too.
+
+A **virtual transmitter** has a *Remote ID* text entity. A **physical
+transmitter** has `sensor.<transmitter>_status` (online / offline), which feeds
+the card's "Send through" menu. Its model line shows the radio, e.g.
 "ESP32 + SX127x transmitter".
-
-The limits themselves are not entities on purpose — change them under the
-collar on the integration page (**⋮ → Reconfigure**), so nothing on a
-dashboard can raise them.
 
 ## Services
 
 | Service | Fields | |
 |---|---|---|
-| `dog_collar_remote.press` | `collar` (device), `mode` (beep/vibrate/shock), `level` (optional), `hold`, `transmitter` (optional device) | Send now; with `hold: true` keep repeating until `dog_collar_remote.release` |
+| `dog_collar_remote.press` | `collar` (device), `mode` (beep/vibrate/light/shock), `level` (optional), `hold`, `transmitter` (optional device) | Send now; with `hold: true` keep repeating until `dog_collar_remote.release` |
 | `dog_collar_remote.release` | `collar`, `transmitter` (optional) | Stop repeating |
 | `dog_collar_remote.stop` | `collar`, `transmitter` (optional) | Interrupt the collar |
 
 Which transmitter sends when you leave `transmitter` out: **press** uses the
-first transmitter by name; **release** goes to the one this collar was last
+first one that is online, by name; **release** goes to the one this collar was last
 sent through (the one repeating); **stop** sends its Beep 1 through that same
 one and releases every other transmitter, so nothing keeps repeating anywhere.
 
 An event `dog_collar_remote_sent` is fired for every command sent (with the
 transmitter's name).
+
+### Upgrading from 3.0
+
+Just update and restart. Your setup is moved into the two groups by itself;
+devices, entity IDs, names and limits stay the same. Make a Home Assistant
+backup first if you may want to go back: 3.0 can't read the new layout.
+
+For SLOPEHILL and BLACKDOG collars, also install firmware 3.4 or newer on the
+transmitter (ESPHome Device Builder → Install).
 
 ### Upgrading from "Jugbow Dog Collar Remote" (2.3.1 and earlier)
 

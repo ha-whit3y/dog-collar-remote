@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/core.yaml — dog-collar-remote firmware v3.3.1, shared core
+#  esphome/dog-collar-remote/core.yaml — dog-collar-remote firmware v3.4.0, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -106,7 +106,7 @@ esphome:
   friendly_name: ${friendly_name}
   project:
     name: "ha-whit3y.dog-collar-remote"
-    version: "3.3.1"
+    version: "3.4.0"
   on_boot:
     # ---- Radio boot check ---------------------------------------------------
     # Runs BEFORE the SPI bus and the radio component start (they are at
@@ -253,7 +253,8 @@ api:
     # send: a command button went DOWN.
     #   remote_id    "1A2B3C4D"
     #   channel      1..8 (the DT-612 uses 1 and 2)
-    #   mode         "beep" / "vibrate" / "shock" (first letter is enough)
+    #   mode         "beep" / "vibrate" / "shock" (the whole word), or "stop" = the
+    #                stop action. Anything else is refused.
     #   level        clamped to the protocol's range (8 / 16 / 99); the
     #                integration has already applied the collar's own limits
     #   hold_seconds 0 = send once. >0 = keep re-sending at the remote's own
@@ -385,6 +386,12 @@ globals:
   - id: g_light          # caixianlin: number of the last light press (1-99)
     type: int
     initial_value: "0"
+  - id: ook_ok_at        # millis() when a known on/off or smartpet remote was last heard
+    type: uint32_t
+    initial_value: "0"
+  - id: ook_again        # cx_rx wants another look right away, to be sure
+    type: bool
+    initial_value: "false"
   - id: g_heard_ook      # counts caixianlin presses heard
     type: uint32_t
     initial_value: "0"
@@ -443,9 +450,12 @@ script:
             return;
           }
 
-          // ---- 3. Mode (first letter is enough)
-          char m0 = mode_name.empty() ? ' ' : (char) tolower((unsigned char) mode_name[0]);
-          uint8_t m = m0 == 'b' ? 0x73 : m0 == 'v' ? 0x72 : m0 == 's' ? 0x71 : 0;
+          // ---- 3. Mode: the whole word. (Going by the first letter, "stop"
+          //         would be a shock.)
+          std::string word;                          // lower case, without spaces
+          for (char c : mode_name) if (!isspace((unsigned char) c)) word += (char) tolower((unsigned char) c);
+          const bool stop = word == "stop";
+          uint8_t m = stop || word == "beep" ? 0x73 : word == "vibrate" ? 0x72 : word == "shock" ? 0x71 : 0;
           if (m == 0) {
             id(last_sent).publish_state("Refused: unknown mode '" + mode_name + "'");
             return;
@@ -454,7 +464,11 @@ script:
           // ---- 4. Level, clamped to the range the collar accepts. (Per-collar
           //         limits such as Max shock level are applied by the
           //         integration before it calls this; this is the safety net.)
-          int level = lvl < 1 ? 1 : (int) lvl;
+          if (m == 0x71 && (lvl < 1 || lvl > 99)) {  // never guess a shock level
+            id(last_sent).publish_state("Refused: shock level must be 1-99");
+            return;
+          }
+          int level = stop || lvl < 1 ? 1 : (int) lvl;
           uint8_t lb;
           if (m == 0x73) {                       // beep 1-8, sent as F1..F8
             if (level > 8) level = 8;
@@ -468,7 +482,7 @@ script:
           }
 
           // ---- 5. Hold time (the integration sends the collar's own limit)
-          float hold = hold_s < 0 ? 0 : hold_s;
+          float hold = !stop && hold_s > 0 ? hold_s : 0;    // (also 0 if it's not a number)
           if (hold > ${max_hold_s}) hold = ${max_hold_s};
 
           // ---- Store everything for tx_once / the repeat loop / Stop
@@ -484,9 +498,12 @@ script:
             lambda: "return id(g_seq_ok);"
           then:
             - script.execute: tx_once                 # first packet now
-            - while:                                  # then repeat while held
+            # Then repeat while held. The collar goes on for about one interval
+            # after each packet, so the last one goes out early enough for that
+            # to end within the hold time as well.
+            - while:
                 condition:
-                  lambda: "return (int32_t) (id(g_end_ms) - (millis() + id(g_interval_ms))) >= 0;"
+                  lambda: "return (int32_t) (id(g_end_ms) - (millis() + 2 * id(g_interval_ms))) >= 0;"
                 then:
                   - delay: !lambda "return id(g_interval_ms);"
                   - script.execute: tx_once
@@ -566,6 +583,10 @@ script:
     then:
       - lambda: |-
           id(g_seq_ok) = false;
+          // The mode: the whole word. (Going by the first letter, "Stop" would be a shock.)
+          std::string word;                          // lower case, without spaces
+          for (char c : mode_name) if (!isspace((unsigned char) c)) word += (char) tolower((unsigned char) c);
+          const bool stop = word == "stop";
           auto refuse = [&](const std::string &why) {
             ESP_LOGW("collar", "Refused: %s", why.c_str());
             id(last_sent).publish_state("Refused: " + why);
@@ -573,15 +594,14 @@ script:
 
           // ---- smartpet (BLACKDOG OT9) ----------------------------------------
           if (protocol == "smartpet") {
-            bool stop = mode_name == "stop";
             uint8_t id5[5];
             if (rid.size() != 10 || rid.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
               return refuse("remote ID must be 10 hex digits");
             for (int i = 0; i < 5; i++) id5[i] = (uint8_t) strtoul(rid.substr(i * 2, 2).c_str(), nullptr, 16);
             if (ch < 1 || ch > 3) return refuse("channel must be 1-3");
-            char m0 = stop ? 'b' : mode_name.empty() ? ' ' : (char) tolower((unsigned char) mode_name[0]);
-            uint8_t cmd = m0 == 'v' ? 1 : m0 == 's' ? 3 : m0 == 'b' ? 4 : m0 == 'l' ? 5 : 0;
+            uint8_t cmd = stop || word == "beep" ? 4 : word == "vibrate" ? 1 : word == "shock" ? 3 : word == "light" ? 5 : 0;
             if (cmd == 0) return refuse("unknown mode '" + mode_name + "'");
+            if (cmd == 3 && (lvl < 1 || lvl > 99)) return refuse("shock level must be 1-99");
             int top = cmd == 1 ? 16 : cmd == 3 ? 99 : cmd == 4 ? 8 : 1;      // highest level
             int level = stop || lvl < 1 ? 1 : lvl > top ? top : (int) lvl;
             // ===== BEGIN COLLAR SP ENCODE ===================================
@@ -603,7 +623,7 @@ script:
             id(g_ook) = sp_build(id5, ++id(g_sp_counter), ch, cmd, (uint8_t) level);
             id(g_pattern) = 2;
             id(g_ook_count) = ${ook_tap_packets};
-            float hold = stop || hold_s < 0 ? 0 : hold_s;
+            float hold = !stop && hold_s > 0 ? hold_s : 0;
             if (hold > ${max_hold_s}) hold = ${max_hold_s};
             id(g_end_ms) = millis() + (uint32_t) (hold * 1000.0f);
             char msg[64];
@@ -622,18 +642,17 @@ script:
           if (protocol != "caixianlin") return refuse("unknown protocol '" + protocol + "'");
 
           // ---- 1. Remote ID: 1-4 hex digits
-          char *end = nullptr;
-          unsigned long rem = strtoul(rid.c_str(), &end, 16);
-          if (rid.empty() || rid.size() > 4 || *end != 0) return refuse("remote ID must be 4 hex digits");
+          if (rid.empty() || rid.size() > 4 || rid.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            return refuse("remote ID must be 4 hex digits");
+          unsigned long rem = strtoul(rid.c_str(), nullptr, 16);
           // ---- 2. Channel
           if (ch < 1 || ch > 3) return refuse("channel must be 1-3");
 
           // ---- 3. Command and level (the integration has already applied the
           //         collar's own limits; this is the safety net)
-          bool stop = mode_name == "stop";
-          char m0 = stop ? 'b' : mode_name.empty() ? ' ' : (char) tolower((unsigned char) mode_name[0]);
-          uint8_t cmd = m0 == 's' ? 1 : m0 == 'v' ? 2 : m0 == 'b' ? 3 : m0 == 'l' ? 4 : 0;
+          uint8_t cmd = stop || word == "beep" ? 3 : word == "shock" ? 1 : word == "vibrate" ? 2 : word == "light" ? 4 : 0;
           if (cmd == 0) return refuse("unknown mode '" + mode_name + "'");
+          if (cmd == 1 && (lvl < 1 || lvl > 99)) return refuse("shock level must be 1-99");
           int level = lvl < 0 ? 0 : lvl > 99 ? 99 : (int) lvl;
           if (cmd == 3) level = 0;                       // beep has no level
           if (cmd == 4) {                                // light: a new number per press
@@ -669,7 +688,7 @@ script:
           id(g_ook_count) = ${ook_tap_packets};
 
           // ---- 5. Hold time
-          float hold = stop || hold_s < 0 ? 0 : hold_s;
+          float hold = !stop && hold_s > 0 ? hold_s : 0;
           if (hold > ${max_hold_s}) hold = ${max_hold_s};
           id(g_end_ms) = millis() + (uint32_t) (hold * 1000.0f);
 
@@ -686,6 +705,12 @@ script:
             lambda: "return id(g_seq_ok);"
           then:
             - script.execute: radio_ook_send             # radio package: send g_ook
+            - if:                                        # the radio was busy: once more
+                condition:
+                  lambda: "return !id(g_tx_error).empty();"
+                then:
+                  - delay: 30ms
+                  - script.execute: radio_ook_send
             - lambda: "id(g_ook_count) = 2;"             # then 2 at a time: quick to stop
             - while:
                 condition:
@@ -699,14 +724,14 @@ script:
                   id(last_sent).publish_state("TX FAILED (" + id(g_tx_error) + ")");
                 }
 
-  # ---- A signal nobody knows: show it, at most once every 2 seconds ----
+  # ---- A signal nobody knows: show it, at most once every 30 seconds ----
   - id: unknown_signal
     parameters:
       what: string
     then:
       - lambda: |-
           static uint32_t last = 0;
-          if (last != 0 && millis() - last < 2000) return;
+          if (last != 0 && millis() - last < 30000) return;       // (HA keeps them all)
           last = millis();
           ESP_LOGD("collar", "Unknown signal: %s", what.c_str());
           id(unknown_text).publish_state(what.substr(0, 250));
@@ -770,14 +795,40 @@ script:
             return false;
           };
           // ===== END COLLAR SP DECODE =======================================
+          // Report this? `rid` = the remote's ID, `press` = all that it sent.
+          //  - The checksum is only 8 bits, so a damaged packet can look fine
+          //    once. An ID that's new must be heard twice before it counts.
+          //  - While a button is held, the same press keeps coming in.
+          auto report = [&](const std::string &rid, const std::string &press) -> bool {
+            static std::vector<std::string> sure;
+            static std::string maybe, last_press;
+            static uint32_t maybe_at = 0, last_at = 0;
+            const uint32_t now = millis();
+            if (std::find(sure.begin(), sure.end(), rid) == sure.end()) {
+              if (maybe != rid || now - maybe_at > 5000) {
+                maybe = rid;
+                maybe_at = now;
+                id(ook_again) = true;
+                return false;
+              }
+              if (sure.size() >= 8) sure.erase(sure.begin());
+              sure.push_back(rid);
+            }
+            id(ook_ok_at) = now;
+            const bool same = press == last_press && now - last_at < 900;
+            last_press = press;
+            last_at = now;
+            return !same;
+          };
           uint8_t w[12];
           if (sp_decode(times, w)) {
-            id(ook_ok_at) = millis();                // known: don't report this press twice
             int cmd = w[5] & 0x0F, ch = w[5] >> 4;
             const char *mode = cmd == 1 ? "vibrate" : cmd == 3 ? "shock" : cmd == 4 ? "beep" : "light";
             char rid_hex[11], text[40], heard[64];
             snprintf(rid_hex, sizeof(rid_hex), "%02X%02X%02X%02X%02X", w[2], w[3], w[6], w[7], w[8]);
             snprintf(text, sizeof(text), "%s %d (ch %d)", mode, w[9], ch);
+            // (w[4] counts presses, so the same button twice is two presses)
+            if (!report(rid_hex, std::string(rid_hex) + text + to_string((int) w[4]))) return;
             ESP_LOGI("collar", "Heard smartpet remote %s: %s, %.0f dBm", rid_hex, text, rssi);
             id(rx_rssi).publish_state(rssi);
             id(heard_remote).publish_state(rid_hex);
@@ -798,13 +849,13 @@ script:
             id(unknown_signal).execute(text);
             return;
           }
-          id(ook_ok_at) = millis();                  // known: don't report this press twice
           static const char *const NAMES[] = {"", "shock", "vibrate", "beep", "light"};
           int ch = (b[2] >> 4) + 1;
           const char *mode = NAMES[b[2] & 0x0F];
           char rid_hex[5], cmd[40], heard[64];
           snprintf(rid_hex, sizeof(rid_hex), "%02X%02X", b[0], b[1]);
           snprintf(cmd, sizeof(cmd), "%s %d (ch %d)", mode, b[3], ch);
+          if (!report(rid_hex, std::string(rid_hex) + cmd)) return;
           ESP_LOGI("collar", "Heard caixianlin remote %s: %s, %.0f dBm", rid_hex, cmd, rssi);
           id(rx_rssi).publish_state(rssi);
           id(heard_remote).publish_state(rid_hex);
@@ -907,6 +958,26 @@ script:
 #  answers, the board restarts by itself and starts up normally.
 # -----------------------------------------------------------------------------
 interval:
+  # ---- Connection to Home Assistant lost while a command is held? Its
+  #      "release" can't reach us any more, so stop repeating. ----
+  - interval: 200ms
+    then:
+      - if:
+          condition:
+            and:
+              - or:
+                  - script.is_running: tx_sequence
+                  - script.is_running: cx_sequence
+              - not:
+                  and:
+                    - wifi.connected
+                    - api.connected
+          then:
+            - script.stop: tx_sequence
+            - script.stop: cx_sequence
+            - logger.log:
+                level: WARN
+                format: "Connection lost: stopped repeating"
   - interval: 300ms
     then:
       - lambda: |-

@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/radio-sx127x.yaml — dog-collar-remote firmware v3.3.1
+#  esphome/dog-collar-remote/radio-sx127x.yaml — dog-collar-remote firmware v3.4.0
 #  Radio package: Semtech SX1276 / SX1277 / SX1278 in FSK mode
 #  (e.g. Ai-Thinker Ra-01 / Ra-02, HopeRF RFM95 / RFM96 / RFM98 — use a
 #  433 MHz version: Ra-02 and RFM96/98 are; Ra-01 is too).
@@ -105,10 +105,13 @@ globals:
   - id: pattern_ready          # which pattern it is set up for (g_pattern)
     type: int
     initial_value: "0"
-  - id: ook_ok_at              # millis() when a known on/off remote was last heard
-    type: uint32_t
-    initial_value: "0"
   - id: ook_pause              # the recorder add-on has the radio
+    type: bool
+    initial_value: "false"
+  - id: g_tx_timeout           # the last radio_try_send ran into a timeout
+    type: bool
+    initial_value: "false"
+  - id: fsk_was_set_up         # radio_fsk_setup ran (the recorder must tune again)
     type: bool
     initial_value: "false"
 
@@ -126,10 +129,24 @@ interval:
   - interval: 65ms
     then:
       - lambda: |-
-          if (!id(g_radio_ok) || id(ook_ready) || id(ook_pause)) return;
+          static uint32_t busy_since = 0;
+          // When the last signal was looked into, and how long to wait before
+          // the next time: 400 ms after a known one (a held button), longer
+          // and longer if nothing can be made of it, as each look takes 130 ms.
+          static uint32_t last_try = 0, gap = 0, fails = 0;
           auto *r = id(radio);
-          if (r->is_transmitting()) return;
-          static uint32_t busy_since = 0, next_try = 0;
+          if (!id(g_radio_ok) || id(ook_ready) || id(ook_pause) || r->is_transmitting()) {
+            busy_since = 0;
+            return;
+          }
+          // A packet has arrived and waits to be fetched: leave the radio alone.
+          if (r->read_register(0x3F) & 0x04) return;         // RegIrqFlags2: PayloadReady
+          auto due = [&]() { return (uint32_t) (millis() - last_try) >= gap; };
+          auto no_luck = [&]() {
+            last_try = millis();
+            gap = fails < 2 ? 150 : fails < 4 ? 500 : 2000;
+            fails++;
+          };
 
           // ---- 1. Is an FSK packet coming in? RegIrqFlags1 (0x3E), bit 1 =
           //         "preamble seen". Then stay here, but for 260 ms at most (a
@@ -174,14 +191,16 @@ interval:
           bool steady = best < 170 && steady_level;
           bool signal = best < 170 && !steady_level && worst - best >= 30;
           const uint8_t wide_best = best, wide_worst = worst;
-          if ((signal || steady) && millis() - id(ook_ok_at) < 400) {
-            id(ook_ok_at) = millis();                        // the same press, still held
+          if (!signal && !steady) {
+            gap = 0;                                         // silence: the next signal is new
+            fails = 0;
+          } else if (!due()) {
             signal = steady = false;
           }
           // FSK: listen with a narrow receiver on the upper of its two
           // frequencies. There the strength goes up and down with the data.
           const uint8_t rx_bw = r->read_register(0x12);
-          const bool narrow = steady && (int32_t) (millis() - next_try) >= 0;
+          const bool narrow = steady;
           if (narrow) {
             r->write_register(0x12 | 0x80, 0x0C);            // RegRxBw: 25 kHz either side
             r->retune((uint32_t) ((${ook_frequency_khz} + 36 + trim) * 1000.0f));
@@ -196,7 +215,7 @@ interval:
             }
             signal = best < 170 && worst - best >= 30;
             if (!signal) {
-              next_try = millis() + 150;
+              no_luck();
               char text[96];
               snprintf(text, sizeof(text), "steady %.0f/%.0f dBm, upper %.0f/%.0f dBm", -wide_best / 2.0f,
                        -wide_worst / 2.0f, -best / 2.0f, -worst / 2.0f);
@@ -205,7 +224,7 @@ interval:
           }
 
           // ---- 3. Time the changes for 2.5 packets ----
-          if (signal && (int32_t) (millis() - next_try) >= 0) {
+          if (signal) {
             int limit = (best + worst) / 2;
             const size_t max_changes = narrow ? 640 : 256;
             std::vector<int> t;
@@ -228,8 +247,18 @@ interval:
               on = level;
             }
             App.feed_wdt();
-            next_try = millis() + 150;                       // not known? try again soon
-            id(cx_rx).execute(t, -best / 2.0f);
+            const uint32_t before = id(ook_ok_at);
+            id(ook_again) = false;
+            id(cx_rx).execute(t, -best / 2.0f);              // (finishes before it returns)
+            if (id(ook_again)) {
+              gap = 0;                                       // once more, to be sure
+            } else if (id(ook_ok_at) != before) {
+              last_try = millis();
+              gap = 400;
+              fails = 0;
+            } else {
+              no_luck();
+            }
           }
 
           // ---- 4. Back to waiting for the DT-61's packets ----
@@ -325,6 +354,7 @@ script:
             App.feed_wdt();
             if (result != sx127x::SX127xError::SX127X_ERROR_NONE) {
               id(g_tx_error) = "SX127x error " + to_string((int) result);
+              id(radio_fsk_setup).execute();       // start over from known settings
               break;
             }
           }
@@ -347,6 +377,7 @@ script:
           r->configure();
           id(ook_ready) = false;
           id(pattern_ready) = 0;
+          id(fsk_was_set_up) = true;
 
   # ---------------------------------------------------------------------------
   #  radio_send: transmit the 10 bytes in g_pkt. On the air: 132 preamble + 4
@@ -356,13 +387,37 @@ script:
     mode: queued
     max_runs: 3
     then:
+      - lambda: |-
+          id(g_tx_timeout) = false;
+          id(g_tx_error) = "not sent";
       - if:
           condition:
-            lambda: "return id(ook_ready);"
+            lambda: "return id(ook_ready) || id(ook_pause);"
           then:
-            - script.execute: radio_fsk_setup      # was still set up for OOK
+            - script.execute: radio_fsk_setup      # was set up for OOK or the recorder
+      # Up to 3 times: a packet that has just come in makes the radio "busy" for
+      # a moment, and a Stop must not get lost because of that.
+      - repeat:
+          count: 3
+          then:
+            - if:
+                condition:
+                  lambda: "return !id(g_tx_error).empty() && !id(g_tx_timeout);"
+                then:
+                  - script.execute: radio_try_send
+                  - if:
+                      condition:
+                        lambda: "return !id(g_tx_error).empty();"
+                      then:
+                        - script.execute: radio_fsk_setup
+                        - delay: 30ms
+
+  - id: radio_try_send
+    then:
       - lambda: |-
           auto result = id(radio).transmit_packet(id(g_pkt).data(), id(g_pkt).size());
+          // After a timeout it may have been sent after all: don't send it twice.
+          id(g_tx_timeout) = result == sx127x::SX127xError::SX127X_ERROR_TIMEOUT;
           if (result == sx127x::SX127xError::SX127X_ERROR_NONE) {
             id(g_tx_error) = "";
           } else {

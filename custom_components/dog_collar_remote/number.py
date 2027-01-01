@@ -1,19 +1,30 @@
-"""Per-collar level dials: Beep level, Vibrate level, Shock level.
+"""Per-collar numbers: the level dials, and two of the safety limits.
 
-These are what the card's three dials show and change. Each remembers its
-value across restarts (RestoreNumber). The shock dial's top end is the
-collar's own Max shock level, so the dial can never go past the limit.
+* Beep level, Vibrate level, Shock level: what the card's dials show and
+  change. Each remembers its value across restarts (RestoreNumber). The shock
+  dial's top end is the collar's Max shock level, so it can never go past it.
+* Max shock level, Longest hold (under Configuration): enforced by the hub,
+  for everything that is sent to this collar.
 """
 
 from __future__ import annotations
 
-from homeassistant.components.number import NumberMode, RestoreNumber
+from homeassistant.components.number import NumberEntity, NumberMode, RestoreNumber
+from homeassistant.const import EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import DogCollarRemoteConfigEntry
-from .const import MODE_BEEP, MODE_SHOCK, MODE_VIBRATE, SIGNAL_COLLAR_UPDATED
+from .const import (
+    CONF_MAX_HOLD,
+    CONF_MAX_SHOCK,
+    HOLD_LIMIT_CEILING,
+    MODE_BEEP,
+    MODE_SHOCK,
+    MODE_VIBRATE,
+    SIGNAL_COLLAR_UPDATED,
+)
 from .entity import CollarEntity
 from .hub import Collar, Hub
 
@@ -23,18 +34,21 @@ async def async_setup_entry(
     entry: DogCollarRemoteConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """One dial per command that has a level, each tied to that collar's sub-entry."""
+    """One dial per command that has a level, plus the limits."""
     hub = entry.runtime_data
+    entities: list[NumberEntity] = []
     for collar in hub.collars.values():
-        async_add_entities(
-            [LevelNumber(hub, collar, mode) for mode in collar.remote.model.dials],
-            config_subentry_id=collar.subentry_id,
-        )
+        entities += [LevelNumber(hub, collar, mode) for mode in collar.remote.model.dials]
+        if MODE_SHOCK in collar.modes:
+            entities.append(MaxShockNumber(hub, collar))
+        entities.append(MaxHoldNumber(hub, collar))
+    async_add_entities(entities)
 
 
 class LevelNumber(CollarEntity, RestoreNumber):
     """The level one command (beep / vibrate / shock) will be sent at."""
 
+    id_platform = "number"
     _attr_native_min_value = 1
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
@@ -73,4 +87,51 @@ class LevelNumber(CollarEntity, RestoreNumber):
         self.collar.levels[self.mode] = int(max(1, min(value, self.native_max_value)))
         self.async_write_ha_state()
         # Let the collar's sensor (card data) refresh too.
-        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(self.collar.subentry_id))
+        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(self.collar.item_id))
+
+
+class MaxShockNumber(CollarEntity, NumberEntity):
+    """No shock above this level is ever sent to this collar."""
+
+    role = CONF_MAX_SHOCK
+    id_platform = "number"
+    _attr_translation_key = "max_shock"
+    _attr_icon = "mdi:flash-alert"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = 1
+    _attr_native_step = 1
+
+    @property
+    def native_max_value(self) -> float:
+        return self.collar.remote.model.levels[MODE_SHOCK]
+
+    @property
+    def native_value(self) -> float:
+        return self.collar.level_cap(MODE_SHOCK)
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.hub.async_set_max_shock(self.collar, int(value))
+
+
+class MaxHoldNumber(CollarEntity, NumberEntity):
+    """A held button stops repeating after this long; 0 = no repeating."""
+
+    role = CONF_MAX_HOLD
+    id_platform = "number"
+    id_suffix = "longest_hold"
+    _attr_translation_key = "max_hold"
+    _attr_icon = "mdi:timer-sand"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_mode = NumberMode.BOX
+    _attr_native_min_value = 0
+    _attr_native_max_value = HOLD_LIMIT_CEILING
+    _attr_native_step = 0.5
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+
+    @property
+    def native_value(self) -> float:
+        return self.collar.max_hold
+
+    async def async_set_native_value(self, value: float) -> None:
+        self.hub.async_set_max_hold(self.collar, float(value))

@@ -10,6 +10,7 @@
  *     collar: Rex                # collar selected when the card first loads
  *     transmitter: Kitchen       # transmitter selected when the card first loads
  *     show_transmitter: false    # hide the "Send through" menu (shown by default)
+ *     show_settings: false       # hide the gear (only admins see it anyway)
  *
  * What it shows (layout "E" from the design canvas):
  *   - a menu of every collar: its NAME, with its virtual transmitter
@@ -19,7 +20,10 @@
  *     and whether it's online.
  *     Both menus are the card's own (see _picker), not the browser's <select>.
  *   - one column per command THIS COLLAR HAS (from its model), each with its
- *     OWN dial and − / + (shock goes up to that collar's Max shock level)
+ *     OWN dial (shock goes up to that collar's Max shock level). Set it by
+ *     dragging the ring, with − / +, or by tapping the number and typing one
+ *   - a gear that opens the settings of the collar, its virtual transmitter and
+ *     the physical transmitter, with a link to each one's own page
  *   - a big round button per command that works like the real remote:
  *       press  = sent once
  *       hold   = keeps repeating until you let go (up to the collar's
@@ -41,7 +45,7 @@
  * No build step and no external libraries: plain Web Components.
  */
 
-const CARD_VERSION = "3.1.0";
+const CARD_VERSION = "3.2.0";
 
 // Every command, in display order, with its look. A collar shows only the ones
 // its model has (the "modes" attribute).
@@ -65,6 +69,10 @@ const ICONS = {
     '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   check: '<path d="m5 12 5 5 9-10"/>',
+  gear:
+    '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/><circle cx="12" cy="12" r="7"/>',
+  back: '<path d="m15 6-6 6 6 6"/>',
+  open: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
   tower:
     '<path d="M12 12v10"/><path d="M8.5 8.5a5 5 0 0 1 7 0"/><path d="M5.5 5.5a9 9 0 0 1 13 0"/><circle cx="12" cy="12" r="1.5"/>',
 };
@@ -108,6 +116,14 @@ class DogCollarRemoteCard extends HTMLElement {
     this._pendingLevel = {};    // mode -> level we just set, until HA confirms it
     this._errorTimer = null;
     this._menu = null;          // the open menu: {close(), refresh()}, or null
+    this._drag = null;          // {mode, level} while a dial's ring is dragged
+    this._editing = null;       // {mode, commit()} while a dial's number is typed
+    this._settings = false;     // showing the settings instead of the remote
+  }
+
+  /** Taken off the page (other dashboard, browser back): let go of a held button. */
+  disconnectedCallback() {
+    this._releaseHeld();
   }
 
   // ---- Lovelace API ---------------------------------------------------------
@@ -189,13 +205,22 @@ class DogCollarRemoteCard extends HTMLElement {
     const txs = this._transmitters();
     const tx = this._currentTx(txs);
     const sig = JSON.stringify([
+      this._settings,
+      this._config.show_settings,
+      this._isAdmin(),
       this._config.title,
       this._config.show_transmitter,
       this._selected,
       this._selectedTx,
       collars.map((c) => [c.device_id, c.collar_name, c.remote_model, c.channel, c.shock_enabled, c.modes]),
       txs.map((t) => [t.device_id, t.transmitter_name]),
+      // The settings screen is simply redrawn when something on it changes.
+      this._settings && cur
+        ? [cur.max_shock, cur.max_hold, cur.remote_name, cur.remote_id, tx && tx.online, tx && tx.radio]
+        : 0,
     ]);
+    // ...but not while you're typing in it; that redraws when you leave the field.
+    if (this._settings && cur && this._typing()) return;
     if (sig !== this._signature) {
       this._signature = sig;
       this._build(collars, cur, txs, tx);
@@ -208,6 +233,8 @@ class DogCollarRemoteCard extends HTMLElement {
     // up" would never arrive, so stop the repeat now.
     this._releaseHeld();
     this._menu = null;                        // its elements go away too
+    this._drag = this._editing = null;
+    this._cols = null;
     const root = this.shadowRoot;
     root.innerHTML = `<style>${STYLE}</style>`;
     const card = document.createElement("ha-card");
@@ -218,8 +245,19 @@ class DogCollarRemoteCard extends HTMLElement {
 
     // Header
     const head = el("div", "head");
-    head.appendChild(el("h2", "title", this._config.title));
+    head.appendChild(el("h2", "title", this._settings && cur ? "Settings" : this._config.title));
     wrap.appendChild(head);
+    if (cur && this._isAdmin() && this._config.show_settings !== false) {
+      const gear = iconButton(this._settings ? ICONS.back : ICONS.gear, this._settings ? "Back to the remote" : "Settings");
+      gear.classList.add("gear");
+      gear.addEventListener("click", () => {
+        this._settings = !this._settings;
+        this._render();
+        const again = this.shadowRoot.querySelector(".gear");
+        if (again) again.focus();
+      });
+      head.appendChild(gear);
+    }
 
     if (!cur) {
       wrap.appendChild(
@@ -230,6 +268,11 @@ class DogCollarRemoteCard extends HTMLElement {
             "or press its remote near the transmitter."
         )
       );
+      return;
+    }
+
+    if (this._settings) {
+      this._buildSettings(wrap, cur, tx);
       return;
     }
 
@@ -298,12 +341,22 @@ class DogCollarRemoteCard extends HTMLElement {
       if (!levelled) col.classList.add("no-level");
       const dial = el("div", "dial");
       const face = el("div", "dial-face");
-      const num = el("div", "dial-num", "–");
-      const of = el("div", "dial-of", "");
-      face.appendChild(num);
-      face.appendChild(of);
+      // The middle is a button: tap it to type a number.
+      const center = el("button", "dial-center");
+      center.type = "button";
+      const num = el("span", "dial-num", "–");
+      const of = el("span", "dial-of", "");
+      center.appendChild(num);
+      center.appendChild(of);
+      face.appendChild(center);
+      const knob = el("div", "knob");
       dial.appendChild(face);
+      dial.appendChild(knob);
       col.appendChild(dial);
+      if (levelled) {
+        this._wireDial(dial, m);
+        center.addEventListener("click", () => this._typeLevel(face, center, m));
+      }
 
       const steps = el("div", "steps");
       const minus = el("button", "step", "−");
@@ -331,11 +384,11 @@ class DogCollarRemoteCard extends HTMLElement {
       col.appendChild(big);
 
       grid.appendChild(col);
-      this._cols[m.key] = { dial, num, of, minus, plus, big };
+      this._cols[m.key] = { dial, knob, center, num, of, minus, plus, big };
     });
 
     wrap.appendChild(
-      el("p", "hint", "Press = send once · Hold = keeps repeating until you let go")
+      el("p", "hint", "Press = send once · Hold = keeps repeating until you let go \u00b7 Drag a ring or tap its number to set a level")
     );
 
     const stop = el("button", "stop", "STOP");
@@ -515,19 +568,14 @@ class DogCollarRemoteCard extends HTMLElement {
       const c = this._cols[m.key];
       if (!c || (cur.level_max && !(m.key in cur.level_max))) return;   // no level
       const max = (cur.level_max && cur.level_max[m.key]) || 1;
-      let level = (cur.levels && cur.levels[m.key]) || 1;
-      // Show what we just set until HA reports it, so taps feel instant.
-      const pend = this._pendingLevel[m.key];
-      if (pend !== undefined) {
-        if (pend === level) delete this._pendingLevel[m.key];
-        else level = pend;
-      }
-      level = Math.max(1, Math.min(level, max));
+      if (cur.levels && this._pendingLevel[m.key] === cur.levels[m.key]) delete this._pendingLevel[m.key];
+      const level = this._level(cur, m.key);
       c.num.textContent = String(level);
       c.of.textContent = `of ${max}`;
       const deg = Math.round((level / max) * 360);
       c.dial.style.background = `conic-gradient(var(--c) 0deg ${deg}deg, #374151 ${deg}deg 360deg)`;
-      c.dial.setAttribute("aria-label", `${m.label} level ${level} of ${max}`);
+      c.knob.style.transform = `rotate(${deg}deg)`;
+      c.center.setAttribute("aria-label", `${m.label} level ${level} of ${max}. Tap to type a number`);
       c.minus.disabled = level <= 1;
       c.plus.disabled = level >= max;
     });
@@ -544,21 +592,289 @@ class DogCollarRemoteCard extends HTMLElement {
   }
 
   // ---- Actions ----------------------------------------------------------------
-  /** − / + on a dial: set the collar's level entity. */
+  /** The level a dial shows: being dragged, else just set, else what HA says. */
+  _level(cur, mode) {
+    const max = (cur.level_max && cur.level_max[mode]) || 1;
+    const level =
+      this._drag && this._drag.mode === mode
+        ? this._drag.level
+        : this._pendingLevel[mode] ?? (cur.levels && cur.levels[mode]) ?? 1;
+    return Math.max(1, Math.min(level, max));
+  }
+
+  /** Redraw the numbers and rings now, without waiting for HA. */
+  _refresh() {
+    const txs = this._transmitters();
+    const cur = this._current(this._collars());
+    if (cur) this._update(cur, txs, this._currentTx(txs));
+  }
+
+  /** − / + on a dial. */
   _nudge(mode, delta) {
     const cur = this._current(this._collars());
-    if (!cur) return;
-    const ent = cur.level_entities && cur.level_entities[mode];
+    if (cur) this._setLevel(mode, this._level(cur, mode) + delta);
+  }
+
+  /** Set a dial: show it at once, and store it in the collar's level entity. */
+  _setLevel(mode, level) {
+    const cur = this._current(this._collars());
+    const ent = cur && cur.level_entities && cur.level_entities[mode];
     if (!ent) return;
-    const max = cur.level_max[mode];
-    const now = this._pendingLevel[mode] ?? cur.levels[mode] ?? 1;
-    const next = Math.max(1, Math.min(now + delta, max));
-    if (next === now) return;
-    this._pendingLevel[mode] = next;
-    this._update(cur);
-    this._hass
-      .callService("number", "set_value", { entity_id: ent, value: next })
-      .catch((e) => this._showError(e));
+    const next = Math.max(1, Math.min(level, cur.level_max[mode]));
+    const was = this._level(cur, mode);
+    if (next !== was) {
+      this._pendingLevel[mode] = next;
+      this._hass.callService("number", "set_value", { entity_id: ent, value: next }).catch((e) => {
+        // Not stored: show the real level again, not the one we hoped for.
+        if (this._pendingLevel[mode] === next) delete this._pendingLevel[mode];
+        this._showError(e);
+        this._refresh();
+      });
+    }
+    this._refresh();
+  }
+
+  /**
+   * Turn a dial by dragging its ring (or tapping a spot on it). Only sets the
+   * level: nothing is sent to the collar.
+   *
+   * The full circle is 1..max, clockwise from the top. Going past the top stops
+   * at the end, so the level can't jump from 1 to max (or back).
+   */
+  _wireDial(dial, m) {
+    let angle = 0;           // of the finger, counted on past 360 or below 0
+    let last = 0;            // previous raw angle
+    let max = 1;
+    const raw = (ev) => {
+      const b = dial.getBoundingClientRect();
+      const x = ev.clientX - (b.left + b.width / 2);
+      const y = ev.clientY - (b.top + b.height / 2);
+      return ((Math.atan2(x, -y) * 180) / Math.PI + 360) % 360;
+    };
+    const turn = (from, to) => ((to - from + 540) % 360) - 180;      // shortest way, -180..180
+    const show = () => {
+      this._drag.level = Math.max(1, Math.min(max, Math.round((angle / 360) * max)));
+      this._refresh();
+    };
+    dial.addEventListener("pointerdown", (ev) => {
+      if (this._drag || ev.button > 0 || ev.target.closest(".dial-center, .dial-input")) return;
+      const cur = this._current(this._collars());
+      if (!cur) return;
+      ev.preventDefault();
+      if (this._editing) this._editing.commit();
+      try {
+        dial.setPointerCapture(ev.pointerId);
+      } catch (e) {
+        /* ignore */
+      }
+      max = cur.level_max[m.key];
+      const level = this._level(cur, m.key);
+      const now = (level / max) * 360;
+      last = raw(ev);
+      // Near the knob: take hold of it where it is. Elsewhere: jump there.
+      const off = turn(now % 360, last);
+      const grab = Math.abs(off) < 25;
+      angle = grab ? now : last;
+      this._drag = { mode: m.key, level, id: ev.pointerId };
+      if (!grab) show();
+    });
+    dial.addEventListener("pointermove", (ev) => {
+      if (!this._drag || this._drag.mode !== m.key || this._drag.id !== ev.pointerId) return;
+      const a = raw(ev);
+      angle += turn(last, a);
+      last = a;
+      show();
+    });
+    const end = (keep) => (ev) => {
+      if (!this._drag || this._drag.mode !== m.key || this._drag.id !== ev.pointerId) return;
+      const level = this._drag.level;
+      this._drag = null;
+      if (keep) this._setLevel(m.key, level);
+      else this._refresh();                  // interrupted: back to what it was
+    };
+    dial.addEventListener("pointerup", end(true));
+    dial.addEventListener("pointercancel", end(false));
+    dial.addEventListener("lostpointercapture", end(false));
+  }
+
+  /** Tapped the number in a dial: type one. Enter or tapping away sets it, Esc doesn't. */
+  _typeLevel(face, center, m) {
+    const cur = this._current(this._collars());
+    if (!cur || this._drag) return;
+    if (this._editing) this._editing.commit();
+    const max = cur.level_max[m.key];
+    const input = document.createElement("input");
+    input.className = "dial-input";
+    input.type = "text";                     // ("number" has spinners and can't select)
+    input.inputMode = "numeric";
+    input.maxLength = String(max).length;
+    input.value = String(this._level(cur, m.key));
+    input.setAttribute("aria-label", `${m.label} level, 1 to ${max}`);
+    let open = true;
+    const close = (keep) => {
+      if (!open) return;
+      open = false;
+      this._editing = null;
+      const typed = input.value.trim();
+      input.remove();
+      center.style.display = "";
+      if (keep && /^\d+$/.test(typed)) {
+        const n = Number(typed);
+        if (n < 1 || n > max) this._showError({ message: `${m.label} goes from 1 to ${max}` });
+        else this._setLevel(m.key, n);
+      }
+    };
+    input.addEventListener("keydown", (e) => {
+      e.stopPropagation();                   // not HA's keyboard shortcuts
+      if (e.key === "Enter" || e.key === "Escape") {
+        e.preventDefault();
+        close(e.key === "Enter");
+        center.focus();
+      }
+    });
+    input.addEventListener("blur", () => close(true));
+    this._editing = { mode: m.key, commit: () => close(true) };
+    center.style.display = "none";
+    face.appendChild(input);
+    input.focus();
+    input.select();
+  }
+
+  // ---- Settings screen --------------------------------------------------------
+  _isAdmin() {
+    return !!(this._hass && this._hass.user && this._hass.user.is_admin);
+  }
+
+  /** Is a field of the settings screen being typed in? */
+  _typing() {
+    const a = this.shadowRoot.activeElement;
+    return !!(a && a.matches && a.matches("input[type=number]"));
+  }
+
+  /** Open a page of Home Assistant itself. */
+  _go(path) {
+    window.history.pushState(null, "", path);
+    window.dispatchEvent(new CustomEvent("location-changed", { detail: { replace: false } }));
+  }
+
+  /** The collar, its virtual transmitter, and the physical transmitter. */
+  _buildSettings(wrap, cur, tx) {
+    const ents = cur.setting_entities || {};
+    const set = (domain, service, entity_id, data) =>
+      this._hass
+        .callService(domain, service, { entity_id, ...data })
+        .catch((e) => this._showError(e))
+        .then(() => this._render());
+
+    const section = (kind, name, details, links) => {
+      const box = el("section", "set");
+      box.appendChild(el("div", "picker-over", kind));
+      box.appendChild(el("div", "set-name", name));
+      if (details) box.appendChild(el("div", "picker-sub", details));
+      const fields = el("div", "set-fields");
+      box.appendChild(fields);
+      const row = el("div", "set-links");
+      links.forEach(([label, id]) => {
+        if (!id) return;
+        const b = el("button", "link");
+        b.type = "button";
+        b.appendChild(el("span", "", label));
+        b.appendChild(svg(ICONS.open, 16));
+        b.addEventListener("click", () => this._go(`/config/devices/device/${id}`));
+        row.appendChild(b);
+      });
+      box.appendChild(row);
+      wrap.appendChild(box);
+      return fields;
+    };
+    const field = (fields, label, control) => {
+      const row = el("label", "field");
+      row.appendChild(el("span", "field-label", label));
+      row.appendChild(control);
+      fields.appendChild(row);
+    };
+    const number = (role, value, step) => {
+      const st = this._hass.states[ents[role]];
+      const input = document.createElement("input");
+      input.type = "number";
+      input.className = "field-input";
+      input.min = st ? st.attributes.min : 0;
+      input.max = st ? st.attributes.max : 99;
+      input.step = step;
+      input.value = value;
+      input.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") input.blur();
+      });
+      input.addEventListener("blur", () => {
+        const n = Number(input.value);
+        if (input.value === "" || !input.checkValidity()) {
+          this._showError({ message: `Choose ${input.min} to ${input.max}` });
+          input.value = value;
+        } else if (n !== value) {
+          set("number", "set_value", ents[role], { value: n });
+          return;
+        }
+        this._render();                      // catch up with what changed meanwhile
+      });
+      return input;
+    };
+
+    // ---- The collar
+    const c = section("Collar", cur.collar_name, "", [["Open collar", cur.device_id]]);
+    if (ents.shock_enabled) {
+      const box = document.createElement("input");
+      box.type = "checkbox";
+      box.className = "toggle";
+      box.checked = !!cur.shock_enabled;
+      box.addEventListener("change", () =>
+        set("switch", box.checked ? "turn_on" : "turn_off", ents.shock_enabled, {})
+      );
+      field(c, "Allow shock", box);
+    }
+    if (ents.max_shock) field(c, "Max shock level", number("max_shock", cur.max_shock, 1));
+    if (ents.max_hold) field(c, "Longest hold (seconds)", number("max_hold", cur.max_hold, 0.5));
+    const ch = this._hass.states[ents.channel];
+    if (ch && ch.attributes.options) {
+      const sel = document.createElement("select");
+      sel.className = "field-input";
+      ch.attributes.options.forEach((o) => {
+        const opt = el("option", "", o);
+        opt.value = o;
+        opt.selected = o === String(cur.channel);
+        sel.appendChild(opt);
+      });
+      sel.addEventListener("change", () =>
+        set("select", "select_option", ents.channel, { option: sel.value }).then(() => {
+          // Refused (taken by another collar): show the real one again.
+          const now = this._current(this._collars());
+          if (now) sel.value = String(now.channel);
+        })
+      );
+      field(c, "Channel", sel);
+    }
+
+    // ---- Its virtual transmitter
+    const model = cur.remote_model && cur.remote_model !== cur.remote_name ? `${cur.remote_model} · ` : "";
+    section("Virtual transmitter", cur.remote_name || "", `${model}remote ID ${cur.remote_id}`, [
+      ["Open virtual transmitter", cur.remote_device_id],
+    ]);
+
+    // ---- The physical one that sends
+    if (tx) {
+      section(
+        "Physical transmitter",
+        tx.transmitter_name,
+        [tx.radio, tx.online ? "online" : "offline"].filter(Boolean).join(" · "),
+        [
+          ["Open transmitter", tx.device_id],
+          ["Open in ESPHome", tx.esphome_device_id],
+        ]
+      );
+    }
+    this._err = el("p", "err", "");
+    this._err.setAttribute("role", "status");
+    wrap.appendChild(this._err);
   }
 
   /**
@@ -579,14 +895,20 @@ class DogCollarRemoteCard extends HTMLElement {
         }
       }
       ev.preventDefault();
-      btn.classList.add("pressed");
+      // A number still being typed counts.
+      if (this._editing) this._editing.commit();
       const cur = this._current(this._collars());
       if (!cur) return;
+      btn.classList.add("pressed");
       const tx = this._currentTx(this._transmitters());
       // Remember WHICH transmitter is repeating, so the release goes to it
       // even if the dropdown is changed while the button is held.
       this._held = { deviceId: cur.device_id, txId: tx ? tx.device_id : null, mode };
-      this._call("press", { mode, hold: true });
+      // The level goes along, so what the dial shows is what is sent, even if
+      // it was changed a moment ago.
+      const data = { mode, hold: true };
+      if (cur.level_max && mode in cur.level_max) data.level = this._level(cur, mode);
+      this._call("press", data);
     };
     const up = () => {
       btn.classList.remove("pressed");
@@ -596,6 +918,7 @@ class DogCollarRemoteCard extends HTMLElement {
     btn.addEventListener("pointerup", up);
     btn.addEventListener("pointercancel", up);
     btn.addEventListener("lostpointercapture", up);
+    btn.addEventListener("blur", () => this._held && this._held.mode === mode && up());
     btn.addEventListener("contextmenu", (e) => e.preventDefault()); // no long-press menu
     btn.addEventListener("keydown", (e) => {
       if ((e.key === " " || e.key === "Enter") && !e.repeat) down(e);
@@ -645,6 +968,15 @@ function el(tag, cls, text) {
   if (cls) n.className = cls;
   if (text !== undefined) n.textContent = text;
   return n;
+}
+
+function iconButton(icon, label) {
+  const b = el("button", "icon-btn");
+  b.type = "button";
+  b.setAttribute("aria-label", label);
+  b.title = label;
+  b.appendChild(svg(icon, 22));
+  return b;
 }
 
 function svg(inner, size, cls) {
@@ -711,22 +1043,45 @@ const STYLE = `
   .col { display: flex; flex-direction: column; align-items: center; gap: 10px; }
   .col-label { font-size: 13px; font-weight: 600; color: var(--ink); }
   .dial {
-    width: 104px; max-width: 100%; aspect-ratio: 1; border-radius: 50%;
+    position: relative; width: 104px; max-width: 100%; aspect-ratio: 1; border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
-    background: #374151;
+    background: #374151; cursor: grab; touch-action: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }
+  .dial:active { cursor: grabbing; }
   .dial-face {
-    width: 85%; aspect-ratio: 1; border-radius: 50%; background: #1E2630;
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    width: 76%; aspect-ratio: 1; border-radius: 50%; background: #1E2630;
+    display: flex; align-items: center; justify-content: center;
   }
-  .dial-num { font-size: 32px; font-weight: 700; line-height: 1; }
+  .dial-center {
+    width: 84%; aspect-ratio: 1; padding: 0; border: none; border-radius: 50%; background: none;
+    color: inherit; font: inherit; cursor: text; touch-action: manipulation;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .dial-center:hover { background: #2B3440; }
+  .dial-num { font-size: 28px; font-weight: 700; line-height: 1; }
   .dial-of { font-size: 11px; color: #CBD2D9; }
+  .dial-input {
+    width: 76%; box-sizing: border-box; padding: 4px 0; text-align: center;
+    font: inherit; font-size: 24px; font-weight: 700; color: #F3F5F7;
+    background: #2B3440; border: 2px solid var(--c); border-radius: 10px; outline: none;
+  }
+  /* The handle at the end of the ring; the whole box turns around the middle. */
+  .knob { position: absolute; inset: 0; pointer-events: none; }
+  .knob::after {
+    content: ""; position: absolute; left: 50%; top: 6%; width: 18px; height: 18px;
+    transform: translate(-50%, -50%); border-radius: 50%; box-sizing: border-box;
+    background: #F3F5F7; border: 3px solid var(--c); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+  }
   /* No level to set: the space stays (the buttons line up), the dial doesn't. */
   .no-level .dial, .no-level .steps { visibility: hidden; }
   .grid[data-n="4"] { gap: 6px; }
   .grid[data-n="4"] .step { width: 34px; height: 44px; border-radius: 17px; }
   .grid[data-n="4"] .steps { gap: 4px; }
-  .grid[data-n="4"] .dial-num { font-size: 24px; }
+  .grid[data-n="4"] .dial-num { font-size: 20px; }
+  .grid[data-n="4"] .dial-input { font-size: 16px; }
+  .grid[data-n="4"] .knob::after { width: 15px; height: 15px; }
   .grid[data-n="4"] .big { width: 72px; height: 72px; }
   .steps { display: flex; gap: 8px; }
   .step {
@@ -749,6 +1104,37 @@ const STYLE = `
   .big-sub { font-size: 11px; }
   .icon { display: flex; }
   button:focus-visible { outline: 2px solid #93C5FD; outline-offset: 2px; }
+
+  .icon-btn {
+    width: 44px; height: 44px; margin: -10px -10px -10px 0; border: none; border-radius: 50%;
+    background: none; color: #CBD2D9; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .icon-btn:hover { background: #2B3440; }
+
+  /* Settings screen */
+  .set {
+    display: flex; flex-direction: column; gap: 4px; padding: 14px 16px;
+    border: 1px solid #3B4654; border-radius: 16px; background: #2B3440;
+  }
+  .set-name { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+  .set-fields { display: flex; flex-direction: column; }
+  .field { display: flex; align-items: center; gap: 12px; min-height: 48px; }
+  .field-label { flex: 1; font-size: 15px; }
+  .field-input {
+    width: 88px; min-height: 40px; box-sizing: border-box; padding: 6px 10px; text-align: center;
+    font: inherit; font-size: 16px; color: #F3F5F7; background: #1E2630;
+    border: 1px solid #4B5563; border-radius: 10px;
+  }
+  .toggle { width: 24px; height: 24px; margin: 0 32px; accent-color: #F59E0B; cursor: pointer; }
+  .set-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+  .set-links:empty { display: none; }
+  .link {
+    display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 6px 14px;
+    border: 1px solid #4B5563; border-radius: 20px; background: #1E2630; color: #F3F5F7;
+    font: inherit; font-size: 14px; cursor: pointer;
+  }
+  .link:hover { background: #313B48; }
 
   .hint { margin: 0; font-size: 13px; color: #CBD2D9; text-align: center; line-height: 1.45; }
   .stop {

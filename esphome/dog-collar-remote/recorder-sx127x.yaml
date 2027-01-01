@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/recorder-sx127x.yaml — dog-collar-remote v3.3.1
+#  esphome/dog-collar-remote/recorder-sx127x.yaml — dog-collar-remote v3.4.0
 #  OPTIONAL add-on for SX127x transmitters (e.g. Ra-02): records the signal of
 #  an UNKNOWN collar remote, so support for it can be written.
 #
@@ -130,6 +130,7 @@ script:
           r->write_register(0x0E | 0x80, 0x00);
           r->set_mode_rx();
           id(rec_floor) = 220;
+          id(fsk_was_set_up) = false;
           ESP_LOGI("recorder", "Listening on %.3f MHz", id(rec_khz).state / 1000.0f);
       - text_sensor.template.publish:
           id: rec_status
@@ -172,6 +173,16 @@ api:
 
 # ---- The recorder itself -------------------------------------------------------
 interval:
+  # ---- A command was sent meanwhile, which set the radio up again? Back to recording. ----
+  - interval: 200ms
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return id(rec_on).state && id(fsk_was_set_up) && !id(tx_sequence).is_running() &&
+                     !id(cx_sequence).is_running() && !id(radio_send).is_running();
+          then:
+            - script.execute: rec_tune
   - interval: 10ms
     then:
       - lambda: |-

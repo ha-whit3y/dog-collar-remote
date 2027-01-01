@@ -30,11 +30,13 @@ async def async_setup_entry(
         buttons.append(StopButton(hub, collar))
         if collar.remote.model.can_pair:
             buttons.append(PairButton(hub, collar))
-        async_add_entities(buttons, config_subentry_id=collar.subentry_id)
+        async_add_entities(buttons)
 
 
 class SendButton(CollarEntity, ButtonEntity):
     """Send one command at the level its dial shows."""
+
+    id_platform = "button"
 
     def __init__(self, hub: Hub, collar: Collar, mode: str) -> None:
         self.mode = mode
@@ -50,18 +52,19 @@ class SendButton(CollarEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         # All limits (shock on/off, max level) are checked in the hub.
-        await self.hub.async_press(self.collar.subentry_id, self.mode, hold=False)
+        await self.hub.async_press(self.collar.item_id, self.mode, hold=False)
 
 
 class StopButton(CollarEntity, ButtonEntity):
     """Interrupt whatever the collar is doing (sends Beep 1)."""
 
     role = "stop"
+    id_platform = "button"
     _attr_translation_key = "stop"
     _attr_icon = "mdi:stop-circle"
 
     async def async_press(self) -> None:
-        await self.hub.async_stop(self.collar.subentry_id)
+        await self.hub.async_stop(self.collar.item_id)
 
 
 class PairButton(CollarEntity, ButtonEntity):
@@ -73,9 +76,11 @@ class PairButton(CollarEntity, ButtonEntity):
     """
 
     role = "pair"
+    id_platform = "button"
+    id_suffix = "pair_collar"
     _attr_translation_key = "pair"
     _attr_icon = "mdi:link-variant"
     _attr_entity_category = EntityCategory.CONFIG
 
     async def async_press(self) -> None:
-        await self.hub.async_pair(self.collar.subentry_id)
+        await self.hub.async_pair(self.collar.item_id)

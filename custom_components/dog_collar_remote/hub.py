@@ -1,7 +1,7 @@
 """The hub: everything that talks to the ESPHome firmware.
 
-One Hub exists for the integration's config entry ("Dog Collar
-Remote"). It holds any number of each, all as sub-entries:
+There is one Hub, shared by the integration's two config entries (groups). Each
+entry brings its part (async_load_physical / async_load_virtual):
 
 * Transmitter: a PHYSICAL transmitter (ESP32 + radio board);
 * Remote:      a VIRTUAL transmitter, the handheld remote being reproduced
@@ -25,9 +25,9 @@ room the dog is in). Below, plain "transmitter" means the physical one. The Hub:
 
 Which transmitter sends:
 * press:   the one asked for (the card's transmitter dropdown), else the
-           first transmitter by name;
+           first one that is online, by name;
 * release: the one the collar was last sent through (that's the one
-           repeating), else every transmitter;
+           repeating) and the one asked for, else every transmitter;
 * stop:    a Stop (Beep 1) through the collar's last transmitter, and a
            release on every other one, so nothing keeps repeating anywhere.
 
@@ -44,21 +44,23 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, ConfigEntry
-from homeassistant.core import Event, EventStateChangedData, HomeAssistant, callback
+from homeassistant.const import CONF_NAME
+from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
-    issue_registry as ir,
 )
 from homeassistant.helpers.dispatcher import async_dispatcher_send
-from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.event import (
+    async_track_state_change_event,
+    async_track_state_report_event,
+)
 from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_CHANNEL,
     CONF_ESPHOME_ENTRY,
-    CONF_KEY,
     CONF_MAX_HOLD,
     CONF_MAX_SHOCK,
     CONF_MODEL,
@@ -76,18 +78,22 @@ from .const import (
     FW_STOP,
     FW_TRANSMIT,
     HEARD_SENSOR_NAME,
+    KIND_COLLARS,
+    KIND_REMOTES,
+    KIND_TRANSMITTERS,
     MODE_BEEP,
     MODE_SHOCK,
     MODES,
     PAIR_SECONDS,
     RADIO_SENSOR_NAME,
     SIGNAL_COLLAR_UPDATED,
+    SIGNAL_REMOTE_UPDATED,
+    SENT_FAILED,
+    SENT_SENSOR_NAME,
     SIGNAL_TRANSMITTER_UPDATED,
-    SUBENTRY_COLLAR,
-    SUBENTRY_REMOTE,
-    SUBENTRY_TRANSMITTER,
 )
 from .models import MODELS, RemoteModel, model_for_protocol
+from .store import collar_on, find_remote, heard_collar, update_item
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,26 +103,24 @@ _LOGGER = logging.getLogger(__name__)
 # =============================================================================
 @dataclass
 class Remote:
-    """One handheld remote we imitate, built from its sub-entry."""
+    """One handheld remote we imitate, built from its stored data."""
 
-    subentry_id: str
+    item_id: str
     name: str
-    key: str                          # what its collars point at
     model: RemoteModel                # what it and its collars can do
     remote_id: str                    # the ID it sends, e.g. "1A2B3C4D"
     device_id: str | None = None      # its device in HA (set by __init__.py)
 
 
-def remote_from_subentry(subentry_id: str, title: str, data: dict[str, Any]) -> Remote | None:
+def remote_from_data(item_id: str, data: dict[str, Any]) -> Remote | None:
     """Build a Remote; None if this version doesn't know its model (downgrade)."""
     model = MODELS.get(data[CONF_MODEL])
     if model is None:
-        _LOGGER.error("%s: unknown remote model '%s'", title, data[CONF_MODEL])
+        _LOGGER.error("%s: unknown remote model '%s'", data[CONF_NAME], data[CONF_MODEL])
         return None
     return Remote(
-        subentry_id=subentry_id,
-        name=title,
-        key=str(data[CONF_KEY]),
+        item_id=item_id,
+        name=data[CONF_NAME],
         model=model,
         remote_id=str(data[CONF_REMOTE_ID]).upper(),
     )
@@ -127,13 +131,13 @@ def remote_from_subentry(subentry_id: str, title: str, data: dict[str, Any]) -> 
 # =============================================================================
 @dataclass
 class Collar:
-    """One collar, built from its sub-entry plus live state.
+    """One collar, built from its stored data plus live state.
 
-    The sub-entry (stored by HA) holds what the user configured: name, virtual
-    transmitter, channel and limits. Everything else here is runtime state.
+    Stored (store.py): name, virtual transmitter, channel and limits.
+    Everything else here is runtime state.
     """
 
-    subentry_id: str
+    item_id: str
     name: str
     remote: Remote                    # the virtual transmitter it belongs to
     channel: int
@@ -145,9 +149,12 @@ class Collar:
     # "Beep 3" style text and time of the last command sent to THIS collar.
     last_sent: str | None = None
     last_sent_at: Any = None
-    # Sub-entry ID of the transmitter that last sent to this collar (the one
-    # that may still be repeating a held command).
+    # Item ID of the transmitter that last sent to this collar (the one that
+    # may still be repeating a held command).
     last_transmitter: str | None = None
+    # The command being held (repeated) right now, as far as we know.
+    holding: str | None = None
+    device_id: str | None = None      # its device in HA (set by __init__.py)
     # Entity IDs of this collar's entities, keyed by a short role name
     # ("beep_level", "beep", "stop", ...). Filled in as entities are added, and
     # published to the card through the collar sensor's attributes.
@@ -177,13 +184,11 @@ class Collar:
         return top
 
 
-def collar_from_subentry(
-    subentry_id: str, title: str, data: dict[str, Any], remote: Remote
-) -> Collar:
-    """Build a Collar from a stored sub-entry, filling defaults for old data."""
+def collar_from_data(item_id: str, data: dict[str, Any], remote: Remote) -> Collar:
+    """Build a Collar from its stored data, filling defaults for old data."""
     return Collar(
-        subentry_id=subentry_id,
-        name=title,
+        item_id=item_id,
+        name=data[CONF_NAME],
         remote=remote,
         channel=int(data[CONF_CHANNEL]),
         shock_enabled=bool(data.get(CONF_SHOCK_ENABLED, DEFAULT_SHOCK_ENABLED)),
@@ -197,15 +202,16 @@ def collar_from_subentry(
 # =============================================================================
 @dataclass
 class Transmitter:
-    """One ESP32 + radio running the Dog Collar Remote firmware, built from its sub-entry."""
+    """One ESP32 + radio running the Dog Collar Remote firmware, built from its stored data."""
 
-    subentry_id: str
+    item_id: str
     name: str
     node: str                         # ESPHome node name when added, "-" -> "_"
     esphome_entry_id: str | None      # its config entry in the ESPHome integration
     # Found at start-up among the ESPHome device's entities:
     heard_entity: str | None = None   # "Heard packet" (learn-mode feed)
     radio_entity: str | None = None   # "Radio" (firmware 3.0+: the chip name)
+    esphome_device_id: str | None = None   # its device in the ESPHome integration
     radio_chip: str | None = None     # e.g. "SX127x", once the firmware reports it
     device_id: str | None = None      # its device in HA (set by __init__.py)
     online: bool = False              # its firmware entities are available
@@ -217,10 +223,10 @@ class Transmitter:
         return self.radio_entity or self.heard_entity
 
 
-def transmitter_from_subentry(subentry_id: str, title: str, data: dict[str, Any]) -> Transmitter:
+def transmitter_from_data(item_id: str, data: dict[str, Any]) -> Transmitter:
     return Transmitter(
-        subentry_id=subentry_id,
-        name=title,
+        item_id=item_id,
+        name=data[CONF_NAME],
         node=str(data[CONF_NODE]),
         esphome_entry_id=data.get(CONF_ESPHOME_ENTRY),
     )
@@ -230,56 +236,159 @@ def transmitter_from_subentry(subentry_id: str, title: str, data: dict[str, Any]
 #  The hub
 # =============================================================================
 class Hub:
-    """All transmitters and all collars of the integration's one entry."""
+    """All transmitters and all collars, from both groups."""
 
-    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+    def __init__(self, hass: HomeAssistant) -> None:
         self.hass = hass
-        self.entry = entry
-        # subentry_id -> Transmitter / Remote / Collar
-        self.transmitters: dict[str, Transmitter] = {
-            sid: transmitter_from_subentry(sid, sub.title, dict(sub.data))
-            for sid, sub in entry.subentries.items()
-            if sub.subentry_type == SUBENTRY_TRANSMITTER
-        }
+        # item ID -> Transmitter / Remote / Collar
+        self.transmitters: dict[str, Transmitter] = {}
         self.remotes: dict[str, Remote] = {}
         self.collars: dict[str, Collar] = {}
-        for sid, sub in entry.subentries.items():
-            if sub.subentry_type == SUBENTRY_REMOTE:
-                remote = remote_from_subentry(sid, sub.title, dict(sub.data))
-                if remote is not None:
-                    self.remotes[sid] = remote
-        by_key = {r.key: r for r in self.remotes.values()}
-        for sid, sub in entry.subentries.items():
-            if sub.subentry_type != SUBENTRY_COLLAR:
-                continue
-            issue = f"orphan_collar_{sid}"
-            remote = by_key.get(sub.data.get(CONF_REMOTE))
-            if remote is not None:
-                self.collars[sid] = collar_from_subentry(sid, sub.title, dict(sub.data), remote)
-                ir.async_delete_issue(hass, DOMAIN, issue)
-                continue
-            # Its virtual transmitter was deleted. Keep the collar's settings,
-            # but don't use it until it is given another one.
-            ir.async_create_issue(
-                hass, DOMAIN, issue,
-                is_fixable=False,
-                severity=ir.IssueSeverity.WARNING,
-                translation_key="orphan_collar",
-                translation_placeholders={"name": sub.title},
-            )
-        # Issues about collars that have been deleted since.
-        for domain, issue in list(ir.async_get(hass).issues):
-            if domain == DOMAIN and issue.startswith("orphan_collar_"):
-                if issue.removeprefix("orphan_collar_") not in entry.subentries:
-                    ir.async_delete_issue(hass, DOMAIN, issue)
         # The collar that was sent to most recently, for "Stop" with no target.
         self.last_collar_id: str | None = None
         # "Auto-add from remote" flows currently listening. Each is a Future that
         # gets (model key, remote_id, channel) from the next packet any transmitter hears.
         self._remote_waiters: list[asyncio.Future[tuple[str, str, int]]] = []
+        # Renaming a device in HA renames the item (card, messages).
+        hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._async_device_updated)
 
     # ------------------------------------------------------------------------
-    #  Lifecycle
+    #  Loading and unloading the two groups
+    # ------------------------------------------------------------------------
+    @callback
+    def async_load_physical(self, entry: ConfigEntry) -> None:
+        self.transmitters = {
+            i: transmitter_from_data(i, d) for i, d in entry.data.get(KIND_TRANSMITTERS, {}).items()
+        }
+
+    @callback
+    def async_load_virtual(self, entry: ConfigEntry) -> None:
+        self.remotes = {}
+        self.collars = {}
+        for item_id, data in entry.data.get(KIND_REMOTES, {}).items():
+            if (remote := remote_from_data(item_id, data)) is not None:
+                self.remotes[item_id] = remote
+        for item_id, data in entry.data.get(KIND_COLLARS, {}).items():
+            if (remote := self.remotes.get(data[CONF_REMOTE])) is not None:
+                self.collars[item_id] = collar_from_data(item_id, data, remote)
+
+    async def async_unload_physical(self) -> None:
+        for item_id in list(self.transmitters):
+            await self.async_forget_transmitter(item_id)
+
+    async def async_unload_virtual(self) -> None:
+        """Nothing may keep repeating for a collar that is gone."""
+        for item_id in list(self.collars):
+            await self.async_forget_collar(item_id)
+        self.remotes = {}
+
+    async def async_forget_collar(self, item_id: str) -> None:
+        if (collar := self.collars.get(item_id)) is not None:
+            await self._async_end_hold(collar)
+            self.collars.pop(item_id, None)
+
+    async def async_forget_transmitter(self, item_id: str) -> None:
+        if (tx := self.transmitters.get(item_id)) is None:
+            return
+        for collar in self.collars.values():
+            if collar.last_transmitter == item_id:
+                await self._async_end_hold(collar)
+                collar.last_transmitter = None
+        for unsub in tx.unsubs:
+            unsub()
+        tx.unsubs.clear()
+        self.transmitters.pop(item_id, None)
+
+    @callback
+    def _async_device_updated(self, event: Event[dr.EventDeviceRegistryUpdatedData]) -> None:
+        """A device was renamed in HA? Use that name everywhere."""
+        if event.data["action"] != "update" or "name_by_user" not in event.data["changes"]:
+            return
+        device_id = event.data["device_id"]
+        for kind, things in (
+            (KIND_TRANSMITTERS, self.transmitters),
+            (KIND_REMOTES, self.remotes),
+            (KIND_COLLARS, self.collars),
+        ):
+            for item_id, thing in things.items():
+                if thing.device_id != device_id:
+                    continue
+                device = dr.async_get(self.hass).async_get(device_id)
+                if device is None or not (name := device.name_by_user or device.name):
+                    return
+                thing.name = name
+                update_item(self.hass, kind, item_id, **{CONF_NAME: name})
+                if kind == KIND_TRANSMITTERS:
+                    async_dispatcher_send(self.hass, SIGNAL_TRANSMITTER_UPDATED.format(item_id))
+                elif kind == KIND_REMOTES:
+                    self._async_remote_changed(thing)
+                else:
+                    async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(item_id))
+                return
+
+    # ------------------------------------------------------------------------
+    #  Settings (the entities on the device pages)
+    # ------------------------------------------------------------------------
+    @callback
+    def _async_remote_changed(self, remote: Remote) -> None:
+        """Its name or ID changed: it and its collars show it."""
+        async_dispatcher_send(self.hass, SIGNAL_REMOTE_UPDATED.format(remote.item_id))
+        for collar in self.collars.values():
+            if collar.remote is remote:
+                async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+
+    async def async_set_shock_enabled(self, collar: Collar, enabled: bool) -> None:
+        collar.shock_enabled = enabled
+        update_item(self.hass, KIND_COLLARS, collar.item_id, **{CONF_SHOCK_ENABLED: enabled})
+        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+        if not enabled and collar.holding == MODE_SHOCK:
+            await self._async_end_hold(collar)
+
+    async def async_set_max_shock(self, collar: Collar, level: int) -> None:
+        collar.max_shock = level
+        # The dial can't stay above the limit.
+        if MODE_SHOCK in collar.levels:
+            collar.levels[MODE_SHOCK] = min(collar.levels[MODE_SHOCK], collar.level_cap(MODE_SHOCK))
+        update_item(self.hass, KIND_COLLARS, collar.item_id, **{CONF_MAX_SHOCK: level})
+        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+        if collar.holding == MODE_SHOCK:
+            await self._async_end_hold(collar)       # it may be above the new limit
+
+    @callback
+    def async_set_max_hold(self, collar: Collar, seconds: float) -> None:
+        collar.max_hold = seconds
+        update_item(self.hass, KIND_COLLARS, collar.item_id, **{CONF_MAX_HOLD: seconds})
+        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+
+    async def async_set_channel(self, collar: Collar, channel: int) -> None:
+        if other := collar_on(self.hass, collar.remote.item_id, channel, ignore=collar.item_id):
+            name = self.collars[other].name if other in self.collars else "Another collar"
+            raise ServiceValidationError(
+                f"{name} is already on channel {channel} of {collar.remote.name}."
+            )
+        await self._async_end_hold(collar)
+        collar.channel = channel
+        update_item(self.hass, KIND_COLLARS, collar.item_id, **{CONF_CHANNEL: channel})
+        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+
+    async def async_set_remote_id(self, remote: Remote, remote_id: str) -> None:
+        """Change the ID a virtual transmitter sends; its collars stay attached."""
+        same = find_remote(self.hass, remote.model.key, remote_id)
+        if same is not None and same != remote.item_id:
+            raise ServiceValidationError(
+                "There is already a virtual transmitter with this model and remote ID."
+            )
+        for collar in self.collars.values():
+            if collar.remote is remote:
+                await self._async_end_hold(collar)
+        remote.remote_id = remote_id
+        update_item(self.hass, KIND_REMOTES, remote.item_id, **{CONF_REMOTE_ID: remote_id})
+        if remote.device_id:
+            dr.async_get(self.hass).async_update_device(remote.device_id, serial_number=remote_id)
+        self._async_remote_changed(remote)
+
+    # ------------------------------------------------------------------------
+    #  Following the transmitters' firmware
     # ------------------------------------------------------------------------
     @callback
     def async_start(self) -> None:
@@ -328,6 +437,16 @@ class Hub:
 
             tx.unsubs.append(async_track_state_change_event(self.hass, [tx.heard_entity], _heard))
 
+        # Did the radio really send it? (The same failure twice in a row is only
+        # "reported" by HA, not "changed", so follow both.)
+        if sent := self._find_esphome_entity(tx, SENT_SENSOR_NAME, "last_sent"):
+            @callback
+            def _sent(event: Event[Any], tx: Transmitter = tx) -> None:
+                self._async_firmware_result(tx, event.data["new_state"])
+
+            tx.unsubs.append(async_track_state_change_event(self.hass, [sent], _sent))
+            tx.unsubs.append(async_track_state_report_event(self.hass, [sent], _sent))
+
         watch = [e for e in (tx.radio_entity, tx.heard_entity) if e]
         if watch:
             @callback
@@ -336,6 +455,23 @@ class Hub:
 
             _status()
             tx.unsubs.append(async_track_state_change_event(self.hass, watch, _status))
+
+    @callback
+    def _async_firmware_result(self, tx: Transmitter, state: State | None) -> None:
+        """The firmware says a command didn't go out: show that, not the command."""
+        if state is None or not state.state.startswith(SENT_FAILED):
+            return
+        collar = self.collars.get(self.last_collar_id or "")
+        if (
+            collar is None
+            or collar.last_transmitter != tx.item_id
+            or collar.last_sent_at is None
+            or (dt_util.utcnow() - collar.last_sent_at).total_seconds() > 60
+        ):
+            return                                   # not one of ours, or an old one
+        _LOGGER.warning("%s could not send to %s: %s", tx.name, collar.name, state.state)
+        collar.last_sent = f"NOT SENT: {state.state}"
+        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
 
     @callback
     def _async_update_status(self, tx: Transmitter) -> None:
@@ -351,31 +487,23 @@ class Hub:
                 model = f"ESP32 + {chip} transmitter"
                 if device and device.model != model:
                     dr.async_get(self.hass).async_update_device(device.id, model=model)
-        async_dispatcher_send(self.hass, SIGNAL_TRANSMITTER_UPDATED.format(tx.subentry_id))
-
-    @callback
-    def async_stop_listening(self) -> None:
-        """Undo async_start (called when the entry unloads)."""
-        for tx in self.transmitters.values():
-            for unsub in tx.unsubs:
-                unsub()
-            tx.unsubs.clear()
+        async_dispatcher_send(self.hass, SIGNAL_TRANSMITTER_UPDATED.format(tx.item_id))
 
     # ------------------------------------------------------------------------
     #  Talking to a transmitter's firmware
     # ------------------------------------------------------------------------
-    def get_transmitter(self, subentry_id: str | None = None) -> Transmitter:
-        """The transmitter asked for, else the first one by name."""
-        if subentry_id is not None:
-            tx = self.transmitters.get(subentry_id)
+    def get_transmitter(self, item_id: str | None = None) -> Transmitter:
+        """The transmitter asked for, else the first one that's online, by name."""
+        if item_id is not None:
+            tx = self.transmitters.get(item_id)
             if tx is None:
                 raise ServiceValidationError("That transmitter no longer exists.")
             return tx
         if not self.transmitters:
             raise ServiceValidationError(
-                "No transmitter is set up. Add one on the integration page (Add transmitter)."
+                "No physical transmitter is set up. Add one on the Dog Collar Remote integration page."
             )
-        return sorted(self.transmitters.values(), key=lambda t: t.name.lower())[0]
+        return min(self.transmitters.values(), key=lambda t: (not t.online, t.name.lower()))
 
     async def _async_call_fw(self, tx: Transmitter, action: str, data: dict[str, Any]) -> None:
         """Call one firmware API action, with a readable error if it's missing."""
@@ -397,29 +525,40 @@ class Hub:
             )
         await self.hass.services.async_call("esphome", service, data, blocking=True)
 
+    async def _async_quiet_release(self, tx: Transmitter) -> None:
+        """Release on one transmitter; it's fine if it is offline."""
+        try:
+            await self._async_call_fw(tx, FW_RELEASE, {})
+        except HomeAssistantError as err:
+            _LOGGER.debug("Release skipped on %s: %s", tx.name, err)
+
     async def _async_release_all(self, except_id: str | None = None) -> None:
-        """Release on every transmitter (but one); offline ones are skipped."""
-        for tx in self.transmitters.values():
-            if tx.subentry_id == except_id:
-                continue
-            try:
-                await self._async_call_fw(tx, FW_RELEASE, {})
-            except HomeAssistantError as err:
-                _LOGGER.debug("Release skipped on %s: %s", tx.name, err)
+        """Release on every transmitter (but one), all at the same time."""
+        await asyncio.gather(
+            *(self._async_quiet_release(t) for t in self.transmitters.values() if t.item_id != except_id)
+        )
+
+    async def _async_end_hold(self, collar: Collar) -> None:
+        """If a command to this collar is being repeated, stop it."""
+        if collar.holding is None:
+            return
+        collar.holding = None
+        if (tx := self.transmitters.get(collar.last_transmitter or "")) is not None:
+            await self._async_quiet_release(tx)
 
     # ------------------------------------------------------------------------
     #  The three things the UI can do: press, release, stop
     # ------------------------------------------------------------------------
-    def get_collar(self, subentry_id: str) -> Collar:
+    def get_collar(self, item_id: str) -> Collar:
         """Look a collar up, or explain why it can't be used."""
-        collar = self.collars.get(subentry_id)
+        collar = self.collars.get(item_id)
         if collar is None:
             raise ServiceValidationError("That collar no longer exists.")
         return collar
 
     async def async_press(
         self,
-        subentry_id: str,
+        item_id: str,
         mode: str,
         level: int | None = None,
         hold: bool = False,
@@ -434,7 +573,7 @@ class Hub:
         = press + release before the first repeat = exactly one packet, just
         like the real remote.
         """
-        collar = self.get_collar(subentry_id)
+        collar = self.get_collar(item_id)
         tx = self.get_transmitter(transmitter_id)
         if mode not in MODES:
             raise ServiceValidationError(f"Unknown mode '{mode}'.")
@@ -447,7 +586,7 @@ class Hub:
         if mode == MODE_SHOCK and not collar.shock_enabled:
             raise ServiceValidationError(
                 f"Shock is turned off for {collar.name}. "
-                "Turn it on in the collar's settings on the integration page."
+                "Turn on Allow shock on the collar's page."
             )
         if mode not in collar.remote.model.dials:
             level = 0                                    # this command has no level
@@ -458,19 +597,29 @@ class Hub:
         hold_s = collar.max_hold if hold else 0.0    # 0 = send once, no repeat
 
         # A collar switched to another transmitter mid-hold: make sure the old
-        # one stops repeating to it.
-        if collar.last_transmitter and collar.last_transmitter != tx.subentry_id:
-            old = self.transmitters.get(collar.last_transmitter)
-            if old is not None:
-                try:
-                    await self._async_call_fw(old, FW_RELEASE, {})
-                except HomeAssistantError:
-                    pass
+        # one stops repeating to it. Not waited for: if it is slow to answer, a
+        # release meant for THIS press could overtake it, and the hold would
+        # then run on with nobody holding the button.
+        if collar.last_transmitter and collar.last_transmitter != tx.item_id:
+            if (old := self.transmitters.get(collar.last_transmitter)) is not None:
+                self.hass.async_create_task(self._async_quiet_release(old))
 
-        await self._async_send(tx, collar, mode, level, hold_s)
-        self._async_record_sent(
-            collar, tx, f"{mode.capitalize()} {level}" if level else mode.capitalize()
-        )
+        # Noted before sending, so a release or a settings change that comes in
+        # while the firmware answers knows what to stop.
+        collar.last_transmitter = tx.item_id
+        collar.holding = mode if hold_s > 0 else None
+        # (Recorded first as well, or it would overwrite the firmware's "failed".)
+        before = (collar.last_sent, collar.last_sent_at)
+        text = f"{mode.capitalize()} {level}" if level else mode.capitalize()
+        self._async_record_sent(collar, tx, text, announce=False)
+        try:
+            await self._async_send(tx, collar, mode, level, hold_s)
+        except HomeAssistantError:
+            collar.holding = None
+            collar.last_sent, collar.last_sent_at = before
+            async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+            raise
+        self._async_announce(collar, tx, text)
 
     async def _async_send(
         self, tx: Transmitter, collar: Collar, mode: str, level: int, hold_s: float
@@ -488,13 +637,13 @@ class Hub:
         else:
             await self._async_call_fw(tx, FW_SEND, data)
 
-    async def async_pair(self, subentry_id: str, transmitter_id: str | None = None) -> None:
+    async def async_pair(self, item_id: str, transmitter_id: str | None = None) -> None:
         """Program a collar that is in pairing mode to this collar's remote ID and channel.
 
         Such a collar learns from the first command it hears, so a few seconds
         of beeps are sent. Nothing stronger: the collar may be on a dog.
         """
-        collar = self.get_collar(subentry_id)
+        collar = self.get_collar(item_id)
         if not collar.remote.model.can_pair:
             raise ServiceValidationError(
                 f"{collar.remote.model.name} collars can't be paired from Home Assistant."
@@ -504,23 +653,32 @@ class Hub:
         self._async_record_sent(collar, tx, "Pair")
 
     async def async_release(
-        self, subentry_id: str | None = None, transmitter_id: str | None = None
+        self, item_id: str | None = None, transmitter_id: str | None = None
     ) -> None:
         """A command button went UP: stop repeating (nothing else is sent).
 
-        Goes to the transmitter asked for, else the one this collar was last
-        sent through, else every transmitter.
+        Goes to the transmitter this collar was last sent through and, if
+        another one is named, to that one too. Neither known: to all of them.
         """
-        target = transmitter_id
-        if target is None and subentry_id in self.collars:
-            target = self.collars[subentry_id].last_transmitter
-        if target is not None and target in self.transmitters:
-            await self._async_call_fw(self.transmitters[target], FW_RELEASE, {})
-        else:
+        collar = self.collars.get(item_id or "")
+        targets = {transmitter_id}
+        if collar is not None:
+            targets.add(collar.last_transmitter)
+            collar.holding = None
+        found = [self.transmitters[t] for t in targets if t in self.transmitters]
+        if not found:
             await self._async_release_all()
+            return
+        results = await asyncio.gather(
+            *(self._async_call_fw(tx, FW_RELEASE, {}) for tx in found), return_exceptions=True
+        )
+        # Say so only if none of them could be reached.
+        errors = [r for r in results if isinstance(r, Exception)]
+        if len(errors) == len(found):
+            raise errors[0]
 
     async def async_stop(
-        self, subentry_id: str | None = None, transmitter_id: str | None = None
+        self, item_id: str | None = None, transmitter_id: str | None = None
     ) -> None:
         """STOP: cancel every repeat and interrupt the collar with a Beep 1.
 
@@ -528,37 +686,50 @@ class Hub:
         short beep is the quickest way to end a vibrate or shock early. The
         beep goes through one transmitter (the one asked for, else the
         collar's last one, else the first); every other transmitter gets a
-        release, so nothing keeps repeating anywhere.
+        release, even if the beep fails, so nothing keeps repeating anywhere.
         """
-        target_id = subentry_id or self.last_collar_id
+        target_id = item_id or self.last_collar_id
         if target_id is None or target_id not in self.collars:
             # Nothing sent yet: just make sure nothing is repeating.
             await self._async_release_all()
             return
         collar = self.collars[target_id]
-        tx = self.get_transmitter(transmitter_id or collar.last_transmitter)
-        if collar.remote.model.protocol:
-            await self._async_send(tx, collar, "stop", 0, 0.0)
-        else:
-            await self._async_call_fw(
-                tx, FW_STOP, {"remote_id": collar.remote_id, "channel": collar.channel}
-            )
-        await self._async_release_all(except_id=tx.subentry_id)
+        collar.holding = None
+        wanted = transmitter_id or collar.last_transmitter
+        tx = self.get_transmitter(wanted if wanted in self.transmitters else None)
+        others = self.hass.async_create_task(self._async_release_all(except_id=tx.item_id))
+        try:
+            if collar.remote.model.protocol:
+                await self._async_send(tx, collar, "stop", 0, 0.0)
+            else:
+                await self._async_call_fw(
+                    tx, FW_STOP, {"remote_id": collar.remote_id, "channel": collar.channel}
+                )
+        finally:
+            await others
         self._async_record_sent(collar, tx, "Stop")
 
     @callback
-    def _async_record_sent(self, collar: Collar, tx: Transmitter, text: str) -> None:
-        """Remember what went out (and how), tell the collar's entities and the bus."""
+    def _async_record_sent(
+        self, collar: Collar, tx: Transmitter, text: str, announce: bool = True
+    ) -> None:
+        """Remember what goes out (and how); tell the collar's entities and, if `announce`, the bus."""
         collar.last_sent = text
         collar.last_sent_at = dt_util.utcnow()
-        collar.last_transmitter = tx.subentry_id
-        self.last_collar_id = collar.subentry_id
-        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.subentry_id))
+        collar.last_transmitter = tx.item_id
+        self.last_collar_id = collar.item_id
+        async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+        if announce:
+            self._async_announce(collar, tx, text)
+
+    @callback
+    def _async_announce(self, collar: Collar, tx: Transmitter, text: str) -> None:
+        """The event for automations: this was sent."""
         self.hass.bus.async_fire(
             EVENT_SENT,
             {
                 "collar": collar.name,
-                "subentry_id": collar.subentry_id,
+                "collar_device_id": collar.device_id,
                 "command": text,
                 "remote": collar.remote.name,
                 "transmitter": tx.name,
@@ -609,7 +780,11 @@ class Hub:
         harmless (the waiters take the first, discovery collapses by ID).
         """
         new_state = event.data["new_state"]
+        old_state = event.data["old_state"]
         if new_state is None or new_state.state in ("", "unknown", "unavailable"):
+            return
+        # Back online: ESPHome repeats the last value, which is an old press.
+        if old_state is None or old_state.state == "unavailable":
             return
         parts = new_state.state.split("|")
         if len(parts) < 2:
@@ -640,12 +815,10 @@ class Hub:
                     fut.set_result((model.key, remote_id, channel))
             return
 
-        # Already a collar? Then nothing to offer.
-        for collar in self.collars.values():
-            if (collar.remote.model.key, collar.remote_id, collar.channel) == (
-                model.key, remote_id, channel
-            ):
-                return
+        # Already a collar? Then nothing to offer. (Asks the stored setup, so
+        # this is right even while the virtual group is still loading.)
+        if heard_collar(self.hass, model.key, remote_id, channel):
+            return
 
         # Start (or re-surface) a discovery flow. HA collapses duplicates by the
         # flow's unique ID, and if the user pressed "Ignore" once, it stays
@@ -659,7 +832,6 @@ class Hub:
                     CONF_MODEL: model.key,
                     CONF_REMOTE_ID: remote_id,
                     CONF_CHANNEL: channel,
-                    "transmitter_entry_id": self.entry.entry_id,
                     "heard_by": tx.name,
                 },
             )

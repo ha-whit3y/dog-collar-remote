@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/radio-cc1101.yaml — dog-collar-remote firmware v3.3.1
+#  esphome/dog-collar-remote/radio-cc1101.yaml — dog-collar-remote firmware v3.4.0
 #  Radio package: Texas Instruments CC1101, 433 MHz (e.g. Ebyte E07-M1101D).
 #  Tested with the collars (Dec 2026): 5 of 5 beeps after the frequency trim.
 #
@@ -92,11 +92,6 @@ cc1101:
           pkt: !lambda "return std::vector<int>(x.begin(), x.end());"
           rssi: !lambda "return rssi;"
 
-globals:
-  - id: ook_ok_at              # used by the core's cx_rx (on/off remotes: SX127x only)
-    type: uint32_t
-    initial_value: "0"
-
 script:
   # ---------------------------------------------------------------------------
   #  radio_ook_send: the caixianlin protocol isn't written for the CC1101 yet.
@@ -155,8 +150,11 @@ script:
           // Status registers can be misread while they change (CC1101 errata):
           // read until two reads agree.
           auto status = [&](uint8_t a) -> uint8_t {
-            uint8_t x1, x2;
-            do { x1 = r->read_register(a | READ | BURST); x2 = r->read_register(a | READ | BURST); } while (x1 != x2);
+            uint8_t x1 = 0, x2 = 1;
+            for (int i = 0; i < 20 && x1 != x2; i++) {       // (not forever: a loose wire never agrees)
+              x1 = r->read_register(a | READ | BURST);
+              x2 = r->read_register(a | READ | BURST);
+            }
             return x1;
           };
           auto wait_state = [&](uint8_t want, uint32_t ms) -> bool {
@@ -172,7 +170,10 @@ script:
           auto jb_send_long = [&](const uint8_t *data, uint8_t len) -> const char * {
             const char *err = "";
             strobe(C_SIDLE);
-            if (!wait_state(ST_IDLE, 100)) return "radio not idle";
+            if (!wait_state(ST_IDLE, 100)) {
+              r->begin_rx();                                          // keep listening
+              return "radio not idle";
+            }
 
             // Remember the receive settings so they go back afterwards.
             const uint8_t keep_sync1 = reg_read(R_SYNC1), keep_sync0 = reg_read(R_SYNC0);

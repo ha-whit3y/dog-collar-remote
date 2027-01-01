@@ -106,3 +106,14 @@ MODELS: dict[str, RemoteModel] = {m.key: m for m in (DT61, SLOPEHILL880, OT9)}
 def model_for_protocol(protocol: str) -> RemoteModel | None:
     """The model whose signal this is ("" = the DT-61's), for a remote that was heard."""
     return next((m for m in MODELS.values() if m.protocol == protocol), None)
+
+
+def normalize_remote_id(text: str, digits: int = 8) -> str | None:
+    """'1a 2b 3c 4d', '0x1A2B3C4D', '1A:2B:3C:4D' -> '1A2B3C4D'; None if invalid."""
+    t = text.strip()
+    if t[:2].lower() == "0x":
+        t = t[2:]
+    hexdigits = "".join(c for c in t if c not in " :-")
+    if len(hexdigits) != digits or any(c not in "0123456789abcdefABCDEF" for c in hexdigits):
+        return None
+    return hexdigits.upper()

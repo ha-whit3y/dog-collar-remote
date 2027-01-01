@@ -1,18 +1,54 @@
 # Changelog
 
-## 3.1.0 — in testing
+## 3.2.0 — 2027-01-01
 
-- **SLOPEHILL 880** collars (also known as CaiXianlin): beep, vibrate, light
-  and shock on 3 channels. Needs firmware 3.3.1 and, for now, a transmitter
-  with an SX127x radio (e.g. Ra-02).
-- **BLACKDOG OT9** collars: beep, vibrate, light and shock on 2 channels. Same
-  requirements.
-- **Pair collar**: program a SLOPEHILL collar from Home Assistant. Leave the
+Includes 3.0.1 and 3.1.0, which were not released separately.
+Needs Home Assistant 2026.10 or newer, and firmware 3.4.0 for the new collars.
+
+**New collars** (they need a transmitter with an SX127x radio, e.g. Ra-02):
+
+- **SLOPEHILL 880** (also known as CaiXianlin): beep, vibrate, light and shock
+  on 3 channels. **Pair collar** programs one from Home Assistant; leave the
   remote ID empty when adding a virtual transmitter to make a new one.
-- Pressing a remote now also tells which kind it is.
-- The card shows Light, and no dial for commands without a level.
-- Firmware 3.3.1: new action `transmit`; optional add-on
-  `recorder-sx127x.yaml`, to record the signal of unknown remotes.
+- **BLACKDOG OT9**: beep, vibrate, light and shock on 2 channels.
+- Pressing any supported remote now also tells which kind it is.
+
+**Integration page:**
+
+- Two groups: Physical transmitters, and Virtual transmitters with their
+  collars underneath. Nothing is listed twice any more.
+- All settings of a collar are on its own page: Allow shock, Max shock level,
+  Longest hold and Channel are entities now.
+- One **Add** button with a menu, instead of an "Add hub" that did nothing.
+- A physical transmitter links to its device in the ESPHome integration.
+- An existing setup is moved over by itself, with the same devices and entities.
+
+**Card:**
+
+- Drag a dial's ring to the level you want, or tap its number and type one.
+- A gear with the settings of the collar, its virtual transmitter and the
+  physical transmitter, with links to their pages (administrators only).
+- Shows Light, and no dial for commands without a level.
+
+**Fixed:**
+
+- A held command kept repeating, up to the hold limit, if the connection to
+  Home Assistant was lost, if the integration was reloaded, or if the release
+  overtook a press that changed transmitters.
+- Stop didn't release the other transmitters if its own beep failed.
+- Calling the firmware's actions directly with mode "stop" sent a shock. Modes
+  must now be whole words, and a shock level outside 1-99 is refused.
+- "Longest hold" is now really the longest: the last repeat ends within it.
+- A command is tried again if the radio is busy, and "Last command" says
+  NOT SENT if it didn't go out.
+- A transmitter coming back online looked like a press on a remote.
+- The card showed a level that Home Assistant had refused.
+- After 25 days without a signal, or next to a device that transmits all the
+  time, on/off remotes weren't heard any more.
+- Channel 3 was accepted for remotes with two channels.
+
+Firmware: new action `transmit`; optional add-on `recorder-sx127x.yaml`, to
+record the signal of unknown remotes; new sensor "Last unknown signal".
 
 ## 3.0.1 — 2026-12-31
 
