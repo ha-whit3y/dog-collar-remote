@@ -76,11 +76,11 @@ class CollarSensor(CollarEntity, SensorEntity):
             "shock_enabled": c.shock_enabled and MODE_SHOCK in c.modes,
             "max_shock": c.level_cap(MODE_SHOCK) if MODE_SHOCK in c.modes else 0,
             "max_hold": c.max_hold,
-            # Dials: current level, top of the range, and the entity to set.
+            # Dials (only commands with a level): current level, top of the range, and the entity to set.
             "levels": dict(c.levels),
-            "level_max": {m: c.level_cap(m) for m in c.modes},
+            "level_max": {m: c.level_cap(m) for m in c.remote.model.dials},
             "protocol_max": dict(c.remote.model.levels),
-            "level_entities": {m: c.entity_ids.get(f"{m}_level") for m in c.modes},
+            "level_entities": {m: c.entity_ids.get(f"{m}_level") for m in c.remote.model.dials},
             "last_sent_at": c.last_sent_at.isoformat() if c.last_sent_at else None,
         }
 

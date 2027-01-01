@@ -22,6 +22,7 @@ press:
           options:
             - beep
             - vibrate
+            - light
             - shock
           translation_key: mode
     level:

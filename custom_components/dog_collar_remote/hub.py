@@ -74,9 +74,12 @@ from .const import (
     FW_RELEASE,
     FW_SEND,
     FW_STOP,
+    FW_TRANSMIT,
     HEARD_SENSOR_NAME,
+    MODE_BEEP,
     MODE_SHOCK,
     MODES,
+    PAIR_SECONDS,
     RADIO_SENSOR_NAME,
     SIGNAL_COLLAR_UPDATED,
     SIGNAL_TRANSMITTER_UPDATED,
@@ -84,7 +87,7 @@ from .const import (
     SUBENTRY_REMOTE,
     SUBENTRY_TRANSMITTER,
 )
-from .models import MODELS, RemoteModel
+from .models import MODELS, RemoteModel, model_for_protocol
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -151,7 +154,7 @@ class Collar:
     entity_ids: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        self.levels = {mode: 1 for mode in self.modes} | self.levels
+        self.levels = {mode: 1 for mode in self.remote.model.dials} | self.levels
 
     @property
     def remote_id(self) -> str:
@@ -272,8 +275,8 @@ class Hub:
         # The collar that was sent to most recently, for "Stop" with no target.
         self.last_collar_id: str | None = None
         # "Auto-add from remote" flows currently listening. Each is a Future that
-        # gets (remote_id, channel) from the next packet any transmitter hears.
-        self._remote_waiters: list[asyncio.Future[tuple[str, int]]] = []
+        # gets (model key, remote_id, channel) from the next packet any transmitter hears.
+        self._remote_waiters: list[asyncio.Future[tuple[str, str, int]]] = []
 
     # ------------------------------------------------------------------------
     #  Lifecycle
@@ -379,6 +382,13 @@ class Hub:
         self._refresh_node(tx)
         service = f"{tx.node}_{action}"
         if not self.hass.services.has_service("esphome", service):
+            if action == FW_TRANSMIT and self.hass.services.has_service(
+                "esphome", f"{tx.node}_{FW_SEND}"
+            ):
+                raise HomeAssistantError(
+                    f"{tx.name} needs newer firmware for this kind of collar (3.3 or later). "
+                    "Install it again from the ESPHome Device Builder."
+                )
             # Either the transmitter is offline / not set up in ESPHome, or it
             # still runs old (pre-2.0) firmware without these actions.
             raise HomeAssistantError(
@@ -439,9 +449,12 @@ class Hub:
                 f"Shock is turned off for {collar.name}. "
                 "Turn it on in the collar's settings on the integration page."
             )
-        if level is None:
-            level = collar.levels.get(mode, 1)       # the level the dial shows
-        level = max(1, min(int(level), collar.level_cap(mode)))
+        if mode not in collar.remote.model.dials:
+            level = 0                                    # this command has no level
+        else:
+            if level is None:
+                level = collar.levels.get(mode, 1)       # the level the dial shows
+            level = max(1, min(int(level), collar.level_cap(mode)))
         hold_s = collar.max_hold if hold else 0.0    # 0 = send once, no repeat
 
         # A collar switched to another transmitter mid-hold: make sure the old
@@ -454,18 +467,41 @@ class Hub:
                 except HomeAssistantError:
                     pass
 
-        await self._async_call_fw(
-            tx,
-            FW_SEND,
-            {
-                "remote_id": collar.remote_id,
-                "channel": collar.channel,
-                "mode": mode,
-                "level": level,
-                "hold_seconds": hold_s,
-            },
+        await self._async_send(tx, collar, mode, level, hold_s)
+        self._async_record_sent(
+            collar, tx, f"{mode.capitalize()} {level}" if level else mode.capitalize()
         )
-        self._async_record_sent(collar, tx, f"{mode.capitalize()} {level}")
+
+    async def _async_send(
+        self, tx: Transmitter, collar: Collar, mode: str, level: int, hold_s: float
+    ) -> None:
+        """Hand one command to the firmware, in the collar's own protocol."""
+        data = {
+            "remote_id": collar.remote_id,
+            "channel": collar.channel,
+            "mode": mode,
+            "level": level,
+            "hold_seconds": hold_s,
+        }
+        if protocol := collar.remote.model.protocol:
+            await self._async_call_fw(tx, FW_TRANSMIT, {"protocol": protocol, **data})
+        else:
+            await self._async_call_fw(tx, FW_SEND, data)
+
+    async def async_pair(self, subentry_id: str, transmitter_id: str | None = None) -> None:
+        """Program a collar that is in pairing mode to this collar's remote ID and channel.
+
+        Such a collar learns from the first command it hears, so a few seconds
+        of beeps are sent. Nothing stronger: the collar may be on a dog.
+        """
+        collar = self.get_collar(subentry_id)
+        if not collar.remote.model.can_pair:
+            raise ServiceValidationError(
+                f"{collar.remote.model.name} collars can't be paired from Home Assistant."
+            )
+        tx = self.get_transmitter(transmitter_id)
+        await self._async_send(tx, collar, MODE_BEEP, 0, PAIR_SECONDS)
+        self._async_record_sent(collar, tx, "Pair")
 
     async def async_release(
         self, subentry_id: str | None = None, transmitter_id: str | None = None
@@ -501,9 +537,12 @@ class Hub:
             return
         collar = self.collars[target_id]
         tx = self.get_transmitter(transmitter_id or collar.last_transmitter)
-        await self._async_call_fw(
-            tx, FW_STOP, {"remote_id": collar.remote_id, "channel": collar.channel}
-        )
+        if collar.remote.model.protocol:
+            await self._async_send(tx, collar, "stop", 0, 0.0)
+        else:
+            await self._async_call_fw(
+                tx, FW_STOP, {"remote_id": collar.remote_id, "channel": collar.channel}
+            )
         await self._async_release_all(except_id=tx.subentry_id)
         self._async_record_sent(collar, tx, "Stop")
 
@@ -534,15 +573,15 @@ class Hub:
         """True if at least one transmitter's firmware has a "Heard packet" sensor."""
         return any(tx.heard_entity for tx in self.transmitters.values())
 
-    async def async_wait_for_remote(self, timeout: float) -> tuple[str, int] | None:
+    async def async_wait_for_remote(self, timeout: float) -> tuple[str, str, int] | None:
         """Wait up to `timeout` seconds for any remote to be pressed near any transmitter.
 
-        Returns (remote_id, channel) of the first packet heard, or None if
+        Returns (model key, remote_id, channel) of the first packet heard, or None if
         nothing was heard in time. While a flow is waiting, the automatic
         "Discovered" offer is held back so the same press doesn't show up
         twice (once in the dialog, once as a Discovered card).
         """
-        fut: asyncio.Future[tuple[str, int]] = self.hass.loop.create_future()
+        fut: asyncio.Future[tuple[str, str, int]] = self.hass.loop.create_future()
         self._remote_waiters.append(fut)
         try:
             async with asyncio.timeout(timeout):
@@ -563,7 +602,8 @@ class Hub:
         """A transmitter heard a remote. Offer it if it's a collar we don't know.
 
         The firmware's "Heard packet" sensor reads
-            REMOTEID|channel|mode|level|counter     e.g. 1A2B3C4D|1|beep|3|17
+            REMOTEID|channel|mode|level|counter[|protocol]
+            e.g. 1A2B3C4D|1|beep|3|17   or   1A2B|1|vibrate|50|3|caixianlin
         (the counter makes every press a new state, even repeats). With two
         transmitters in range, both report the same press; the duplicate is
         harmless (the waiters take the first, discovery collapses by ID).
@@ -579,7 +619,11 @@ class Hub:
             channel = int(parts[1])
         except ValueError:
             return
-        if len(remote_id) != 8 or any(c not in "0123456789ABCDEF" for c in remote_id):
+        model = model_for_protocol(parts[5].strip() if len(parts) > 5 else "")
+        if model is None:
+            _LOGGER.debug("Ignoring a remote of an unknown kind: %s", new_state.state)
+            return
+        if len(remote_id) != model.id_digits or any(c not in "0123456789ABCDEF" for c in remote_id):
             return
         # Real remotes use channels 1-8. Older firmware (before 3.0) passed on
         # radio noise that happened to have a valid CRC, e.g. "channel 81";
@@ -593,12 +637,14 @@ class Hub:
         if self._remote_waiters:
             for fut in self._remote_waiters:
                 if not fut.done():
-                    fut.set_result((remote_id, channel))
+                    fut.set_result((model.key, remote_id, channel))
             return
 
         # Already a collar? Then nothing to offer.
         for collar in self.collars.values():
-            if collar.remote_id == remote_id and collar.channel == channel:
+            if (collar.remote.model.key, collar.remote_id, collar.channel) == (
+                model.key, remote_id, channel
+            ):
                 return
 
         # Start (or re-surface) a discovery flow. HA collapses duplicates by the
@@ -610,6 +656,7 @@ class Hub:
                 DOMAIN,
                 context={"source": SOURCE_INTEGRATION_DISCOVERY},
                 data={
+                    CONF_MODEL: model.key,
                     CONF_REMOTE_ID: remote_id,
                     CONF_CHANNEL: channel,
                     "transmitter_entry_id": self.entry.entry_id,

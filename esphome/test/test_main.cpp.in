@@ -1,5 +1,5 @@
 // =============================================================================
-//  test_main.cpp.in — template for extract_and_test.py (dog-collar-remote firmware v3.2.0)
+//  test_main.cpp.in — template for extract_and_test.py (dog-collar-remote firmware v3.3.0)
 //  The @@ placeholders in the functions below are replaced by the code blocks
 //  copied out of esphome/dog-collar-remote/core.yaml and radio-cc1101.yaml, so the test
 //  runs EXACTLY the C++ that ships on the device.
@@ -52,6 +52,53 @@ static int find_sync(const std::vector<int> &bits, uint32_t sync, int nbits) {
     if (i >= nbits - 1 && win == sync) return i + 1;
   }
   return -1;
+}
+
+// ---- The caixianlin protocol (SLOPEHILL 880) ----------------------------------
+@@CX_ENCODE@@
+@@CX_DECODE@@
+
+// The pattern as the receiver would time it: on, off, on, ... in microseconds.
+static std::vector<int> cx_times(const std::vector<uint8_t> &p, int jitter) {
+  std::vector<int> t;
+  bool on = true;
+  int steps = 0;
+  for (size_t i = 0; i < p.size() * 8 * 2; i++) {          // sent twice in a row
+    size_t k = i % (p.size() * 8);
+    bool v = (p[k / 8] >> (7 - k % 8)) & 1;
+    if (v != on) { t.push_back(steps * 10445 / 100 + (jitter ? rand() % (2 * jitter) - jitter : 0)); steps = 0; on = v; }
+    steps++;
+  }
+  return t;
+}
+
+static int test_cx() {
+  int failures = 0;
+  // A known packet: ID 1A2B, channel 2, vibrate 50 -> 1A 2B 12 32, sum 89.
+  uint8_t b[5];
+  const uint8_t want[5] = {0x1A, 0x2B, 0x12, 0x32, 0x89};
+  if (!cx_decode(cx_times(cx_build(0x1A2B, 2, 2, 50), 0), b) || memcmp(b, want, 5)) { printf("FAIL cx known packet\n"); failures++; }
+  for (int ch = 1; ch <= 3; ch++)
+    for (int cmd = 1; cmd <= 4; cmd++)
+      for (int level = 0; level <= 99; level++) {
+        uint16_t rid = rand();
+        auto pat = cx_build(rid, ch, cmd, level);
+        if (pat.size() != 62 || !cx_decode(cx_times(pat, 45), b) || ((b[0] << 8) | b[1]) != rid ||
+            b[2] != (((ch - 1) << 4) | cmd) || b[3] != level) { printf("FAIL cx %04X %d %d %d\n", rid, ch, cmd, level); failures++; }
+      }
+  // Times like the real remote's (839/309 and 354/795, start 1417/795).
+  std::vector<int> t = {1417, 795};
+  for (int i = 0; i < 40; i++) { bool one = (want[i / 8] >> (7 - i % 8)) & 1; t.push_back(one ? 839 : 354); t.push_back(one ? 309 : 795); }
+  if (!cx_decode(t, b) || memcmp(b, want, 5)) { printf("FAIL cx real times\n"); failures++; }
+  // Any one wrong bit must be refused.
+  for (int i = 0; i < 40; i++) { auto u = t; std::swap(u[2 + 2 * i], u[3 + 2 * i]); if (cx_decode(u, b)) { printf("FAIL cx wrong bit %d\n", i); failures++; } }
+  // Impossible command / level with a good checksum; noise.
+  if (cx_decode(cx_times(cx_build(0x1A2B, 1, 7, 5), 0), b) || cx_decode(cx_times(cx_build(0x1A2B, 1, 2, 120), 0), b)) { printf("FAIL cx impossible values\n"); failures++; }
+  int fooled = 0;
+  for (int n = 0; n < 200000; n++) { std::vector<int> r(200); for (auto &x : r) x = 70 + rand() % 1500; fooled += cx_decode(r, b); }
+  if (fooled) { printf("FAIL cx noise accepted %d times\n", fooled); failures++; }
+  printf("caixianlin: 1200 packets, %d failures\n", failures);
+  return failures;
 }
 
 int main(int argc, char **argv) {
@@ -140,6 +187,7 @@ int main(int argc, char **argv) {
             !yaml_parse_id("1A2B3C4Z", id) && !yaml_parse_id("", id);
   if (!ok) { printf("FAIL parse_id\n"); failed++; }
 
+  failed += test_cx();
   printf("%d captured packets x 2 radio framings, %d failures\n", total, failed);
   return failed ? 1 : 0;
 }

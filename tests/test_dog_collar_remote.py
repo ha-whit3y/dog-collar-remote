@@ -6,7 +6,7 @@ import pytest
 from homeassistant.config_entries import SOURCE_USER
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
-from homeassistant.exceptions import ServiceValidationError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import (
     device_registry as dr,
     entity_registry as er,
@@ -359,6 +359,111 @@ async def test_model_without_shock(hass: HomeAssistant, esphome_entry, fw_calls,
     with pytest.raises(ServiceValidationError):
         await hass.services.async_call(DOMAIN, "press", {"collar": rex.id, "mode": "shock"}, blocking=True)
     assert not fw_calls
+
+
+SLOPE = {"remote_id": "1A2B", "channel": 2, "shock_enabled": True, "max_shock": 25, "max_hold": 5.0}
+
+
+async def _setup_slopehill(hass: HomeAssistant, esphome_entry):
+    """A SLOPEHILL 880 collar (other protocol, 4-digit ID, light)."""
+    remote = _remote_sub("1A2B")
+    remote["data"]["model"] = "caixianlin880"
+    entry = MockConfigEntry(
+        domain=DOMAIN, title="Dog Collar Remote", unique_id=DOMAIN, data={},
+        subentries_data=[_tx_sub(esphome_entry), remote, _collar_sub("Rex", SLOPE)],
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_slopehill_commands(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """Goes out through `transmit`, with its own levels, and with this collar's limits."""
+    await _setup_slopehill(hass, esphome_entry)
+    rex = _collar_device(hass, "Rex")
+    attrs = hass.states.get("sensor.rex_last_command").attributes
+    assert attrs["modes"] == ["beep", "vibrate", "light", "shock"]
+    assert attrs["level_max"] == {"vibrate": 99, "shock": 25}        # beep and light have no level
+    assert hass.states.get("number.rex_beep_level") is None
+    press = lambda **kw: hass.services.async_call(DOMAIN, "press", {"collar": rex.id, **kw}, blocking=True)
+    base = {"protocol": "caixianlin", "remote_id": "1A2B", "channel": 2}
+    await press(mode="beep")
+    assert fw_calls[-1] == ("transmit", {**base, "mode": "beep", "level": 0, "hold_seconds": 0.0})
+    await press(mode="shock", level=99, hold=True)
+    assert fw_calls[-1] == ("transmit", {**base, "mode": "shock", "level": 25, "hold_seconds": 5.0})
+    await press(mode="light")
+    assert fw_calls[-1][1]["mode"] == "light"
+    assert hass.states.get("sensor.rex_last_command").state == "Light"
+    await hass.services.async_call(DOMAIN, "stop", {"collar": rex.id}, blocking=True)
+    assert fw_calls[-1] == ("transmit", {**base, "mode": "stop", "level": 0, "hold_seconds": 0.0})
+    assert not [c for c in fw_calls if c[0] in ("send", "stop")]
+
+
+async def test_pair_button(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """Pairing only ever beeps, whatever the dials say."""
+    await _setup_slopehill(hass, esphome_entry)
+    await hass.services.async_call("button", "press", {"entity_id": "button.rex_pair_collar"}, blocking=True)
+    assert fw_calls == [("transmit", {"protocol": "caixianlin", "remote_id": "1A2B", "channel": 2,
+                                      "mode": "beep", "level": 0, "hold_seconds": 4.0})]
+
+
+async def test_no_pair_button_for_dt61(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    await _setup_transmitter(hass, esphome_entry, {"Rex": COLLAR_DATA})
+    assert hass.states.get("button.rex_pair_collar") is None
+    assert hass.states.get("button.rex_light") is None
+
+
+async def test_old_firmware_says_so(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    hass.services.async_remove("esphome", "collar_transmitter_transmit")
+    await _setup_slopehill(hass, esphome_entry)
+    with pytest.raises(HomeAssistantError, match="newer firmware"):
+        await hass.services.async_call(
+            DOMAIN, "press", {"collar": _collar_device(hass, "Rex").id, "mode": "beep"}, blocking=True
+        )
+
+
+async def test_new_remote_without_id(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """Empty ID: a new one is made up, where the collars can be paired to it."""
+    entry = await _setup_transmitter(hass, esphome_entry, {})
+    configure = hass.config_entries.subentries.async_configure
+    result = await _sub_flow(hass, entry, "remote")
+    result = await configure(result["flow_id"], {"model": "dt612"})
+    assert result["errors"] == {"remote_id": "invalid_remote_id"}
+    result = await configure(result["flow_id"], {"model": "caixianlin880", "remote_id": "1A2B3C4D"})
+    assert result["errors"] == {"remote_id": "invalid_remote_id"}
+    result = await configure(result["flow_id"], {"model": "caixianlin880"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY and result["title"] == "SLOPEHILL 880"
+    await hass.async_block_till_done()
+    (remote,) = [s for s in entry.subentries.values() if s.subentry_type == "remote"]
+    assert len(remote.data["remote_id"]) == 4 and int(remote.data["remote_id"], 16) > 0
+
+
+async def test_press_any_remote_to_identify(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """The system tells from the signal which kind of remote was pressed."""
+    entry = await _setup_transmitter(hass, esphome_entry, {})
+    heard = "sensor.collar_transmitter_heard_packet"
+    hass.states.async_set(heard, "1A2B|3|light|7|1|somethingelse")          # unknown kind
+    hass.states.async_set(heard, "1A2B3C4D|1|beep|0|2|caixianlin")          # wrong length
+    await hass.async_block_till_done()
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+    hass.states.async_set(heard, "1A2B|3|vibrate|50|3|caixianlin")
+    await hass.async_block_till_done()
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["title_placeholders"]["name"] == "SLOPEHILL 880 · channel 3"
+    result = await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"name": "Bella", "shock_enabled": False, "max_shock": 20, "max_hold": 5}
+    )
+    assert result["reason"] == "collar_added"
+    await hass.async_block_till_done()
+    remote = next(s for s in entry.subentries.values() if s.subentry_type == "remote")
+    assert remote.data["model"] == "caixianlin880" and remote.data["remote_id"] == "1A2B"
+    assert hass.states.get("button.bella_light") is not None
+    # Known now: pressing it again offers nothing.
+    hass.states.async_set(heard, "1A2B|3|beep|0|4|caixianlin")
+    await hass.async_block_till_done()
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
 
 async def test_press_limits_and_hold(hass: HomeAssistant, esphome_entry, fw_calls) -> None:

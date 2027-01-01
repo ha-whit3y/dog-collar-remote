@@ -12,7 +12,7 @@ from typing import Final
 #  Identity
 # -----------------------------------------------------------------------------
 DOMAIN: Final = "dog_collar_remote" # folder name, service prefix, entity platform
-VERSION: Final = "3.0.1"            # keep in step with manifest.json
+VERSION: Final = "3.1.0"            # keep in step with manifest.json
 
 # The integration has ONE config entry ("Dog Collar Remote") holding three kinds
 # of sub-entry, each shown as a device:
@@ -58,7 +58,7 @@ RADIO_SENSOR_NAME: Final = "Radio"
 # model and remote ID can all be edited later without touching the collars.
 CONF_KEY: Final = "key"
 CONF_MODEL: Final = "model"                 # a key of models.MODELS, e.g. "dt612"
-CONF_REMOTE_ID: Final = "remote_id"         # "1A2B3C4D": 8 hex digits, upper case
+CONF_REMOTE_ID: Final = "remote_id"         # hex, upper case; its length depends on the model
 
 # -----------------------------------------------------------------------------
 #  Collar (sub-entry) data keys
@@ -83,7 +83,8 @@ DEFAULT_MAX_HOLD: Final = 8.0
 MODE_BEEP: Final = "beep"
 MODE_VIBRATE: Final = "vibrate"
 MODE_SHOCK: Final = "shock"
-MODES: Final = (MODE_BEEP, MODE_VIBRATE, MODE_SHOCK)
+MODE_LIGHT: Final = "light"
+MODES: Final = (MODE_BEEP, MODE_VIBRATE, MODE_LIGHT, MODE_SHOCK)
 
 # Highest shock level the settings form offers.
 SHOCK_CEILING: Final = 99
@@ -111,6 +112,10 @@ ATTR_HOLD: Final = "hold"
 FW_SEND: Final = "send"
 FW_RELEASE: Final = "release"
 FW_STOP: Final = "stop"
+FW_TRANSMIT: Final = "transmit"     # firmware 3.3+: protocols other than the DT-61's
+
+# "Pair collar" sends beeps for this long (seconds) for the collar to learn from.
+PAIR_SECONDS: Final = 4.0
 
 # Event fired on the HA bus each time a collar command goes out, so the card and
 # automations can show "last sent".

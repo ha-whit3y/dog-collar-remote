@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/recorder-sx127x.yaml — dog-collar-remote v3.2.0
+#  esphome/dog-collar-remote/recorder-sx127x.yaml — dog-collar-remote v3.3.0
 #  OPTIONAL add-on for SX127x transmitters (e.g. Ra-02): records the signal of
 #  an UNKNOWN collar remote, so support for it can be written.
 #
@@ -81,13 +81,14 @@ switch:
     optimistic: true
     restore_mode: ALWAYS_OFF
     turn_on_action:
+      - lambda: "id(ook_pause) = true;"            # the normal listening stops
       - script.execute: rec_tune
       - script.execute: rec_auto_off
     turn_off_action:
       # Every radio setting back to normal: listen for our own remotes again.
       - script.stop: rec_auto_off
-      - lambda: "id(radio).configure();"
-      - script.execute: radio_retune
+      - script.execute: radio_fsk_setup
+      - lambda: "id(ook_pause) = false;"
       - text_sensor.template.publish:
           id: rec_status
           state: !lambda 'return "Off, " + to_string(id(rec_items).size()) + " recorded";'

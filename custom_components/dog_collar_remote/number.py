@@ -23,11 +23,11 @@ async def async_setup_entry(
     entry: DogCollarRemoteConfigEntry,
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
-    """One dial per command the collar has, each tied to that collar's sub-entry."""
+    """One dial per command that has a level, each tied to that collar's sub-entry."""
     hub = entry.runtime_data
     for collar in hub.collars.values():
         async_add_entities(
-            [LevelNumber(hub, collar, mode) for mode in collar.modes],
+            [LevelNumber(hub, collar, mode) for mode in collar.remote.model.dials],
             config_subentry_id=collar.subentry_id,
         )
 

@@ -28,7 +28,7 @@ def fake_firmware(hass: HomeAssistant, node: str) -> list[tuple[str, dict]]:
     async def _handler(call: ServiceCall) -> None:
         calls.append((call.service.removeprefix(f"{node}_"), dict(call.data)))
 
-    for action in ("send", "release", "stop"):
+    for action in ("send", "release", "stop", "transmit"):
         hass.services.async_register("esphome", f"{node}_{action}", _handler)
     return calls
 

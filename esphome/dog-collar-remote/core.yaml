@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/core.yaml — dog-collar-remote firmware v3.2.0, shared core
+#  esphome/dog-collar-remote/core.yaml — dog-collar-remote firmware v3.3.0, shared core
 #
 #  Everything that is the same whichever radio chip you use:
 #    - the Home Assistant API actions the integration calls (send / release /
@@ -41,6 +41,22 @@
 #    The C++ between the "BEGIN COLLAR ..." / "END COLLAR ..." markers below is
 #    unit-tested on a PC against 104 real packets captured with a Flipper Zero
 #    (esphome/test/ in the repository).
+#
+#  SECOND PROTOCOL: "caixianlin" (SLOPEHILL 880 / CaiXianlin collars)
+#    433.92 MHz, OOK (the carrier is switched on and off). Measured from a real
+#    SLOPEHILL 880 remote, Dec 2026 (37 button presses):
+#      start      on 1417 us, off 795 us
+#      bit 1      on  839 us, off 309 us
+#      bit 0      on  354 us, off 795 us        (every bit takes 1149 us)
+#      40 bits:   ID(16)  channel(4): 0-2  command(4)  level(8)  checksum(8)
+#                 command: 1 shock, 2 vibrate, 3 beep, 4 light
+#                 level:   0-99; always 0 for beep; for light a number that
+#                          goes up by one with every press
+#                 checksum: the four bytes before it, added up (low 8 bits)
+#      end        3 more 0 bits; repeated without a pause while held
+#    The collar acts for as long as packets keep coming. PAIRING: a collar in
+#    pairing mode takes the ID + channel of the first packet it hears.
+#    The format is also documented by the OpenShock project (wiki.openshock.org).
 # =============================================================================
 
 substitutions:
@@ -61,6 +77,11 @@ substitutions:
   repeat_vibrate_ms: "1600"
   repeat_shock_ms: "3150"
 
+  # The caixianlin protocol: its frequency, and how many packets one short press
+  # sends. A packet takes 52 ms, so 6 = a third of a second.
+  ook_frequency_khz: "433920"
+  ook_tap_packets: "6"
+
   # Last-resort hold cap, seconds (the integration sets each collar's real one).
   max_hold_s: "30"
 
@@ -69,7 +90,7 @@ esphome:
   friendly_name: ${friendly_name}
   project:
     name: "ha-whit3y.dog-collar-remote"
-    version: "3.2.0"
+    version: "3.3.0"
   on_boot:
     # ---- Radio boot check ---------------------------------------------------
     # Runs BEFORE the SPI bus and the radio component start (they are at
@@ -230,6 +251,7 @@ api:
         level: int
         hold_seconds: float
       then:
+        - script.stop: cx_sequence
         - script.execute:
             id: tx_sequence
             rid: !lambda "return remote_id;"
@@ -242,7 +264,34 @@ api:
     - action: release
       then:
         - script.stop: tx_sequence
+        - script.stop: cx_sequence
         - logger.log: "Released"
+
+    # transmit: like send, for the other protocols (firmware 3.3+).
+    #   protocol     "caixianlin"
+    #   remote_id    4 hex digits
+    #   channel      1-3
+    #   mode         "beep" / "vibrate" / "shock" / "light", or "stop": cancel
+    #                any repeat, then a short beep to interrupt the collar
+    #   level, hold_seconds   as for send
+    - action: transmit
+      variables:
+        protocol: string
+        remote_id: string
+        channel: int
+        mode: string
+        level: int
+        hold_seconds: float
+      then:
+        - script.stop: tx_sequence
+        - script.execute:
+            id: cx_sequence
+            protocol: !lambda "return protocol;"
+            rid: !lambda "return remote_id;"
+            ch: !lambda "return channel;"
+            mode_name: !lambda "return mode;"
+            lvl: !lambda "return level;"
+            hold_s: !lambda "return hold_seconds;"
 
     # stop: interrupt this collar. Cancels any repeat, then sends Beep 1 —
     # the collar drops whatever it is doing when a new packet arrives.
@@ -252,6 +301,7 @@ api:
         channel: int
       then:
         - script.stop: tx_sequence
+        - script.stop: cx_sequence
         - script.execute:
             id: tx_sequence
             rid: !lambda "return remote_id;"
@@ -305,6 +355,17 @@ globals:
     initial_value: "true"
   - id: g_radio_check    # result of the radio boot check, for "Radio check"
     type: std::string
+  - id: g_ook            # caixianlin: the on/off pattern for radio_ook_send
+    type: std::vector<uint8_t>
+  - id: g_ook_count      # ...and how many times to send it in a row
+    type: int
+    initial_value: "0"
+  - id: g_light          # caixianlin: number of the last light press (1-99)
+    type: int
+    initial_value: "0"
+  - id: g_heard_ook      # counts caixianlin presses heard
+    type: uint32_t
+    initial_value: "0"
   - id: g_tx_error       # radio_send's result: "" = sent, else a short reason
     type: std::string
 
@@ -465,6 +526,163 @@ script:
             ESP_LOGI("collar", "Sent %s (counter %u, %u ms, ${radio_chip})", msg, (unsigned) id(g_tx_cnt), (unsigned) took);
           }
           id(last_sent).publish_state(msg);
+
+  # ---------------------------------------------------------------------------
+  #  cx_sequence: the caixianlin protocol. One press sends the packet
+  #  ${ook_tap_packets} times in a row; while "held" it goes on without a pause
+  #  until release, or until the hold time is over.
+  # ---------------------------------------------------------------------------
+  - id: cx_sequence
+    mode: restart
+    parameters:
+      protocol: string
+      rid: string
+      ch: int
+      mode_name: string
+      lvl: int
+      hold_s: float
+    then:
+      - lambda: |-
+          id(g_seq_ok) = false;
+          auto refuse = [&](const std::string &why) {
+            ESP_LOGW("collar", "Refused: %s", why.c_str());
+            id(last_sent).publish_state("Refused: " + why);
+          };
+          if (protocol != "caixianlin") return refuse("unknown protocol '" + protocol + "'");
+
+          // ---- 1. Remote ID: 1-4 hex digits
+          char *end = nullptr;
+          unsigned long rem = strtoul(rid.c_str(), &end, 16);
+          if (rid.empty() || rid.size() > 4 || *end != 0) return refuse("remote ID must be 4 hex digits");
+          // ---- 2. Channel
+          if (ch < 1 || ch > 3) return refuse("channel must be 1-3");
+
+          // ---- 3. Command and level (the integration has already applied the
+          //         collar's own limits; this is the safety net)
+          bool stop = mode_name == "stop";
+          char m0 = stop ? 'b' : mode_name.empty() ? ' ' : (char) tolower((unsigned char) mode_name[0]);
+          uint8_t cmd = m0 == 's' ? 1 : m0 == 'v' ? 2 : m0 == 'b' ? 3 : m0 == 'l' ? 4 : 0;
+          if (cmd == 0) return refuse("unknown mode '" + mode_name + "'");
+          int level = lvl < 0 ? 0 : lvl > 99 ? 99 : (int) lvl;
+          if (cmd == 3) level = 0;                       // beep has no level
+          if (cmd == 4) {                                // light: a new number per press
+            if (id(g_light) == 0) id(g_light) = random_uint32() % 99;
+            id(g_light) = id(g_light) % 99 + 1;
+            level = id(g_light);
+          }
+
+          // ---- 4. The packet, as an on/off pattern
+          // ===== BEGIN COLLAR CX ENCODE =====================================
+          // Pattern steps of 104.45 us (9574 per second), which fits the
+          // measured times to within one reading (45 us):
+          //   start 14 on + 7 off;  1 = 8 on + 3 off;  0 = 3 on + 8 off
+          // 21 + 43 x 11 = 494 steps = 62 bytes: fits the radio's 64-byte memory.
+          auto cx_build = [](uint16_t rid, int ch, uint8_t cmd, uint8_t level) -> std::vector<uint8_t> {
+            uint8_t b[5] = {(uint8_t) (rid >> 8), (uint8_t) rid, (uint8_t) (((ch - 1) << 4) | cmd), level, 0};
+            b[4] = b[0] + b[1] + b[2] + b[3];
+            std::vector<uint8_t> out(62, 0);
+            size_t pos = 0;
+            auto put = [&](int on, int off) {
+              for (int i = 0; i < on; i++, pos++) out[pos / 8] |= 0x80 >> (pos % 8);
+              pos += off;
+            };
+            put(14, 7);
+            for (int i = 0; i < 43; i++) {
+              bool one = i < 40 && ((b[i / 8] >> (7 - i % 8)) & 1);
+              put(one ? 8 : 3, one ? 3 : 8);
+            }
+            return out;
+          };
+          // ===== END COLLAR CX ENCODE =======================================
+          id(g_ook) = cx_build((uint16_t) rem, ch, cmd, (uint8_t) level);
+          id(g_ook_count) = ${ook_tap_packets};
+
+          // ---- 5. Hold time
+          float hold = stop || hold_s < 0 ? 0 : hold_s;
+          if (hold > ${max_hold_s}) hold = ${max_hold_s};
+          id(g_end_ms) = millis() + (uint32_t) (hold * 1000.0f);
+
+          char msg[48];
+          static const char *const NAMES[] = {"", "Shock", "Vibrate", "Beep", "Light"};
+          if (cmd <= 2) snprintf(msg, sizeof(msg), "%s %d -> %04X ch%d", NAMES[cmd], level, (unsigned) rem, (int) ch);
+          else snprintf(msg, sizeof(msg), "%s -> %04X ch%d", stop ? "Stop" : NAMES[cmd], (unsigned) rem, (int) ch);
+          id(last_sent).publish_state(msg);
+          ESP_LOGI("collar", "Sending %s", msg);
+          id(g_tx_error) = "radio did not run";          // radio_ook_send overwrites this
+          id(g_seq_ok) = true;
+      - if:
+          condition:
+            lambda: "return id(g_seq_ok);"
+          then:
+            - script.execute: radio_ook_send             # radio package: send g_ook
+            - lambda: "id(g_ook_count) = 2;"             # then 2 at a time: quick to stop
+            - while:
+                condition:
+                  lambda: "return id(g_tx_error).empty() && (int32_t) (id(g_end_ms) - millis()) > 0;"
+                then:
+                  - delay: 1ms                           # lets "release" come through
+                  - script.execute: radio_ook_send
+            - lambda: |-
+                if (!id(g_tx_error).empty()) {
+                  ESP_LOGW("collar", "TX FAILED (%s)", id(g_tx_error).c_str());
+                  id(last_sent).publish_state("TX FAILED (" + id(g_tx_error) + ")");
+                }
+
+  # ---------------------------------------------------------------------------
+  #  cx_rx: the radio package saw an on/off signal. times = microseconds, on and
+  #  off in turn, starting with "on". Looks for a caixianlin packet in it.
+  # ---------------------------------------------------------------------------
+  - id: cx_rx
+    mode: queued
+    max_runs: 3
+    parameters:
+      times: int[]
+      rssi: float
+    then:
+      - lambda: |-
+          // ===== BEGIN COLLAR CX DECODE =====================================
+          // Returns true and fills b (ID x2, channel/command, level, checksum)
+          // if there is a packet with a good checksum. An 8-bit checksum alone
+          // is weak, so every on and off time must fit too.
+          auto cx_decode = [](const std::vector<int> &t, uint8_t *b) -> bool {
+            for (size_t s = 0; s + 82 <= t.size(); s += 2) {
+              if (t[s] < 1200 || t[s] > 1650 || t[s + 1] < 550 || t[s + 1] > 1000) continue;   // start
+              uint8_t p[5] = {0};
+              bool good = true;
+              for (int i = 0; i < 40 && good; i++) {
+                int on = t[s + 2 + 2 * i], off = t[s + 3 + 2 * i];
+                good = on > 120 && on < 1100 && on + off > 850 && on + off < 1400;
+                p[i / 8] = (p[i / 8] << 1) | (on > off);
+              }
+              uint8_t cmd = p[2] & 0x0F;
+              if (!good || (uint8_t) (p[0] + p[1] + p[2] + p[3]) != p[4]) continue;
+              if ((p[2] >> 4) > 2 || cmd < 1 || cmd > 4 || p[3] > 99) continue;
+              memcpy(b, p, 5);
+              return true;
+            }
+            return false;
+          };
+          // ===== END COLLAR CX DECODE =======================================
+          uint8_t b[5];
+          if (!cx_decode(times, b)) {
+            ESP_LOGD("collar", "RX: an on/off signal, not a known collar (%u changes, %.0f dBm)",
+                     (unsigned) times.size(), rssi);
+            return;
+          }
+          static const char *const NAMES[] = {"", "shock", "vibrate", "beep", "light"};
+          int ch = (b[2] >> 4) + 1;
+          const char *mode = NAMES[b[2] & 0x0F];
+          char rid_hex[5], cmd[40], heard[64];
+          snprintf(rid_hex, sizeof(rid_hex), "%02X%02X", b[0], b[1]);
+          snprintf(cmd, sizeof(cmd), "%s %d (ch %d)", mode, b[3], ch);
+          ESP_LOGI("collar", "Heard caixianlin remote %s: %s, %.0f dBm", rid_hex, cmd, rssi);
+          id(rx_rssi).publish_state(rssi);
+          id(heard_remote).publish_state(rid_hex);
+          id(heard_command).publish_state(cmd);
+          // For the integration: REMOTEID|channel|mode|level|counter|protocol
+          snprintf(heard, sizeof(heard), "%s|%d|%s|%d|%u|caixianlin", rid_hex, ch, mode, b[3],
+                   (unsigned) ++id(g_heard_ook));
+          id(heard_packet).publish_state(heard);
 
   # ---------------------------------------------------------------------------
   #  jb_rx: the radio heard a packet after the sync word (learn mode).

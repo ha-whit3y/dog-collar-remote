@@ -1,5 +1,5 @@
 # =============================================================================
-#  esphome/dog-collar-remote/radio-cc1101.yaml — dog-collar-remote firmware v3.2.0
+#  esphome/dog-collar-remote/radio-cc1101.yaml — dog-collar-remote firmware v3.3.0
 #  Radio package: Texas Instruments CC1101, 433 MHz (e.g. Ebyte E07-M1101D).
 #  Tested with the collars (Dec 2026): 5 of 5 beeps after the frequency trim.
 #
@@ -93,6 +93,13 @@ cc1101:
           rssi: !lambda "return rssi;"
 
 script:
+  # ---------------------------------------------------------------------------
+  #  radio_ook_send: the caixianlin protocol isn't written for the CC1101 yet.
+  # ---------------------------------------------------------------------------
+  - id: radio_ook_send
+    then:
+      - lambda: 'id(g_tx_error) = "this collar needs a transmitter with an SX127x radio";'
+
   # ---------------------------------------------------------------------------
   #  radio_send: transmit the 10 bytes in g_pkt.
   #  On the air: 24-byte chip preamble + 2 "sync" bytes 0xAA 0xAA + 106 x 0xAA

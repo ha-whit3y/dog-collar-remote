@@ -72,15 +72,15 @@
       "step": {
         "user": {
           "title": "Add a virtual transmitter",
-          "description": "The handheld remote to reproduce. Easier: close this and use **Auto-add from remote**, which adds it when you press the remote.",
+          "description": "The handheld remote to reproduce. Easier: close this and use **Auto-add from remote**, which adds it when you press the remote.\n\nFor SLOPEHILL 880 collars you can also leave the remote ID empty. That makes a new remote that exists only in Home Assistant; then add a collar and use its **Pair collar** button.",
           "data": {
             "model": "Model",
-            "remote_id": "Remote ID (8 hex digits)",
+            "remote_id": "Remote ID",
             "name": "Name (optional)"
           },
           "data_description": {
             "model": "What the remote is sold as. The same remote is sold under several brands.",
-            "remote_id": "e.g. 1A2B3C4D. Shown as \"Last heard remote ID\" on the physical transmitter.",
+            "remote_id": "DT-61: 8 hex digits, e.g. 1A2B3C4D. SLOPEHILL 880: 4, e.g. 1A2B. Shown as \"Last heard remote ID\" on the physical transmitter.",
             "name": "Empty = the model's name."
           }
         },
@@ -89,18 +89,18 @@
           "description": "Its collars stay attached.",
           "data": {
             "model": "Model",
-            "remote_id": "Remote ID (8 hex digits)",
+            "remote_id": "Remote ID",
             "name": "Name (optional)"
           },
           "data_description": {
             "model": "What the remote is sold as. The same remote is sold under several brands.",
-            "remote_id": "e.g. 1A2B3C4D. Shown as \"Last heard remote ID\" on the physical transmitter.",
+            "remote_id": "DT-61: 8 hex digits, e.g. 1A2B3C4D. SLOPEHILL 880: 4, e.g. 1A2B. Shown as \"Last heard remote ID\" on the physical transmitter.",
             "name": "Empty = the model's name."
           }
         }
       },
       "error": {
-        "invalid_remote_id": "The remote ID must be exactly 8 hex digits (0-9, A-F).",
+        "invalid_remote_id": "This model's remote ID has a different length, or contains something other than 0-9 and A-F. (DT-61: 8 digits. SLOPEHILL 880: 4 digits, or empty for a new one.)",
         "remote_in_use": "There is already a virtual transmitter with this model and remote ID."
       },
       "abort": {
@@ -216,6 +216,12 @@
       },
       "stop": {
         "name": "Stop"
+      },
+      "light": {
+        "name": "Light"
+      },
+      "pair": {
+        "name": "Pair collar"
       }
     },
     "sensor": {
@@ -236,6 +242,7 @@
       "options": {
         "beep": "Beep",
         "vibrate": "Vibrate",
+        "light": "Light",
         "shock": "Shock"
       }
     }
@@ -251,7 +258,7 @@
         },
         "mode": {
           "name": "Mode",
-          "description": "Beep, vibrate or shock (if the collar has it)."
+          "description": "Beep, vibrate, light or shock (if the collar has it)."
         },
         "level": {
           "name": "Level",
@@ -283,7 +290,7 @@
     },
     "stop": {
       "name": "Stop",
-      "description": "Interrupt the collar (sends Beep 1) and stop any repeat.",
+      "description": "Interrupt the collar (sends a short beep) and stop any repeat.",
       "fields": {
         "collar": {
           "name": "Collar",

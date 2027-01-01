@@ -41,13 +41,14 @@
  * No build step and no external libraries: plain Web Components.
  */
 
-const CARD_VERSION = "3.0.1";
+const CARD_VERSION = "3.1.0";
 
 // Every command, in display order, with its look. A collar shows only the ones
 // its model has (the "modes" attribute).
 const MODES = [
   { key: "beep",    label: "Beep",    color: "#14B8A6", ink: "#5EEAD4", btnInk: "#04201D" },
   { key: "vibrate", label: "Vibrate", color: "#A78BFA", ink: "#C4B5FD", btnInk: "#1E1040" },
+  { key: "light",   label: "Light",   color: "#FDE68A", ink: "#FEF3C7", btnInk: "#3F2A04" },
   { key: "shock",   label: "Shock",   color: "#F59E0B", ink: "#FCD34D", btnInk: "#FCD34D" },
 ];
 
@@ -57,6 +58,8 @@ const ICONS = {
     '<path d="M11 5 6 9H2v6h4l5 4V5z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M19 5a10 10 0 0 1 0 14"/>',
   vibrate:
     '<rect x="8" y="4" width="8" height="16" rx="2"/><path d="M4 8v8M20 8v8"/>',
+  light:
+    '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z"/>',
   shock: '<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>',
   lock:
     '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
@@ -73,7 +76,8 @@ const LS_TX_KEY = "dog-collar-remote-card:transmitter";
 
 /** The commands this collar has. */
 function modesOf(collar) {
-  return MODES.filter((m) => !collar.modes || collar.modes.includes(m.key));
+  const has = collar.modes || ["beep", "vibrate", "shock"];
+  return MODES.filter((m) => has.includes(m.key));
 }
 
 function lsGet(key) {
@@ -278,6 +282,7 @@ class DogCollarRemoteCard extends HTMLElement {
     const modes = modesOf(cur);
     const grid = el("div", "grid");
     grid.style.setProperty("--cols", modes.length);
+    grid.dataset.n = modes.length;
     wrap.appendChild(grid);
     this._cols = {};
     modes.forEach((m) => {
@@ -288,6 +293,9 @@ class DogCollarRemoteCard extends HTMLElement {
 
       col.appendChild(el("div", "col-label", m.label));
 
+      // A command without a level (e.g. Light): no dial, only its button.
+      const levelled = !cur.level_max || m.key in cur.level_max;
+      if (!levelled) col.classList.add("no-level");
       const dial = el("div", "dial");
       const face = el("div", "dial-face");
       const num = el("div", "dial-num", "–");
@@ -505,7 +513,7 @@ class DogCollarRemoteCard extends HTMLElement {
     if (this._txPicker) this._txPicker.refresh();
     modesOf(cur).forEach((m) => {
       const c = this._cols[m.key];
-      if (!c) return;
+      if (!c || (cur.level_max && !(m.key in cur.level_max))) return;   // no level
       const max = (cur.level_max && cur.level_max[m.key]) || 1;
       let level = (cur.levels && cur.levels[m.key]) || 1;
       // Show what we just set until HA reports it, so taps feel instant.
@@ -713,6 +721,13 @@ const STYLE = `
   }
   .dial-num { font-size: 32px; font-weight: 700; line-height: 1; }
   .dial-of { font-size: 11px; color: #CBD2D9; }
+  /* No level to set: the space stays (the buttons line up), the dial doesn't. */
+  .no-level .dial, .no-level .steps { visibility: hidden; }
+  .grid[data-n="4"] { gap: 6px; }
+  .grid[data-n="4"] .step { width: 34px; height: 44px; border-radius: 17px; }
+  .grid[data-n="4"] .steps { gap: 4px; }
+  .grid[data-n="4"] .dial-num { font-size: 24px; }
+  .grid[data-n="4"] .big { width: 72px; height: 72px; }
   .steps { display: flex; gap: 8px; }
   .step {
     width: 44px; height: 44px; border-radius: 50%; border: 1px solid #4B5563;

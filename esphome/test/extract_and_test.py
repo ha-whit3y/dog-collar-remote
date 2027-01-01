@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # =============================================================================
-#  extract_and_test.py — dog-collar-remote firmware v3.2.0
+#  extract_and_test.py — dog-collar-remote firmware v3.3.0
 #  Tests the protocol C++ EXACTLY as it ships in esphome/dog-collar-remote/core.yaml
 #  (encode, decode, remote-ID parsing) and radio-cc1101.yaml (its frame).
 #
@@ -14,6 +14,10 @@
 #     preamble + 4-byte sync), checks the 1056-bit preamble, finds the sync
 #     word the way the radio does, parses it back, flips every bit to make
 #     sure the CRC catches it, and checks the noise filter.
+#
+#  Also the caixianlin protocol: every command, channel and level is encoded,
+#  turned into times the way the receiver sees them (uneven, off by up to
+#  45 us), and decoded again; bad packets must be refused.
 #
 #  Usage:  python3 extract_and_test.py      (needs python3 + g++)
 # =============================================================================
@@ -33,6 +37,8 @@ def block(name):
 src = (here / "test_main.cpp.in").read_text()
 src = src.replace("@@DECODE@@", block("DECODE"))
 src = src.replace("@@ENCODE@@", block("ENCODE"))
+src = src.replace("@@CX_ENCODE@@", block("CX ENCODE"))
+src = src.replace("@@CX_DECODE@@", block("CX DECODE"))
 src = src.replace("@@PARSE_ID@@", block("PARSE ID"))
 src = src.replace("@@CC1101_FRAME@@", block("CC1101 FRAME"))
 out = here / "build_test.cpp"
