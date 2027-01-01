@@ -239,7 +239,7 @@ def _make_transmitter_devices(hass: HomeAssistant, entry: ConfigEntry, hub: Hub)
             name=tx.name,
             manufacturer="Dog Collar Remote",
             model=f"ESP32 + {tx.radio_chip} transmitter" if tx.radio_chip else "ESP32 transmitter",
-            sw_version=VERSION,
+            sw_version=None,          # (3.1 put the integration's version here: misleading)
             # "Visit" on the device page opens the ESPHome device, and so does
             # "Connected via".
             configuration_url=(
@@ -263,7 +263,7 @@ def _make_remote_devices(hass: HomeAssistant, entry: ConfigEntry, hub: Hub) -> N
             manufacturer=remote.model.maker,
             model=remote.model.number,
             serial_number=remote.remote_id,
-            sw_version=VERSION,
+            sw_version=None,
         )
         remote.device_id = device.id
         remote.name = device.name_by_user or remote.name
