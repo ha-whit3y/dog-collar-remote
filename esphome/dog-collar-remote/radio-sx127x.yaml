@@ -92,15 +92,19 @@ sx127x:
 #
 #  SENDING: the radio is set up again for OOK, sends the pattern from its own
 #  clock, and goes back to FSK when the command is over.
-#  LISTENING: while it waits for FSK packets, the signal strength is looked at
-#  every 20 ms. An on/off signal nearby shows up in it, so remotes of both
-#  kinds are recognized without switching. (433.92 MHz is at the edge of the
-#  receiver's range here: hold the remote within a few meters.)
+#  LISTENING: the two kinds of remote use different frequencies, and the radio
+#  hears only one at a time. So it waits for FSK packets, and about 15 times a
+#  second looks at the other frequency for 2 ms. An on/off signal there shows in
+#  the signal strength. It doesn't look while an FSK packet is coming in: that
+#  starts with 220 ms of preamble, which the radio reports after a few ms.
 # -----------------------------------------------------------------------------
 globals:
   - id: ook_ready              # is the radio set up for OOK right now?
     type: bool
     initial_value: "false"
+  - id: ook_ok_at              # millis() when a known on/off remote was last heard
+    type: uint32_t
+    initial_value: "0"
   - id: ook_pause              # the recorder add-on has the radio
     type: bool
     initial_value: "false"
@@ -115,69 +119,77 @@ interval:
           then:
             - script.execute: radio_fsk_setup
 
-  # ---- Listen for on/off signals ----
-  - interval: 20ms
+  # ---- Look for on/off signals on the other frequency ----
+  - interval: 65ms
     then:
       - lambda: |-
           if (!id(g_radio_ok) || id(ook_ready) || id(ook_pause)) return;
           auto *r = id(radio);
           if (r->is_transmitting()) return;
+          static uint32_t busy_since = 0, next_try = 0;
+
+          // ---- 1. Is an FSK packet coming in? RegIrqFlags1 (0x3E), bit 1 =
+          //         "preamble seen". Then stay here, but for 260 ms at most (a
+          //         packet takes 245): noise can set that bit as well, and
+          //         coming back from the other frequency clears it. ----
+          uint32_t now = millis();
+          if (r->read_register(0x3E) & 0x02) {
+            if (busy_since == 0) busy_since = now ? now : 1;
+            if (now - busy_since < 260) return;
+          }
+          busy_since = 0;
+
+          // ---- 2. Over to the other frequency; react fast to changes ----
+          const float trim = id(rf_trim).state;
+          r->retune((uint32_t) ((${ook_frequency_khz} + trim) * 1000.0f));
+          r->write_register(0x0E | 0x80, 0x00);              // RegRssiConfig: average 2 readings
+          delayMicroseconds(400);                            // receiver settles
           // RegRssiValue (0x11) = strength in half dB below 0: SMALLER = STRONGER.
           auto rssi = [&]() -> uint8_t { return r->read_register(0x11); };
-          static float floor = 220;              // background noise, followed slowly
-          static uint32_t last = 0;              // when a signal was last seen
-
-          // ---- 1. Anything there? (1 ms: longer than any "off" in a packet) ----
           uint8_t best = 255, worst = 0;
           uint32_t t0 = micros();
-          while (micros() - t0 < 1000) {
+          while (micros() - t0 < 1300) {                     // one whole bit: has an on and an off
             uint8_t v = rssi();
             best = std::min(best, v);
             worst = std::max(worst, v);
           }
-          if (!(best < floor - 30 && best < 180)) {          // 15 dB over the noise
-            floor += ((float) best - floor) * 0.02f;
-            return;
+          // Stronger than -85 dBm, and on and off at least 15 dB apart.
+          bool signal = best < 170 && worst - best >= 30;
+          if (signal && millis() - id(ook_ok_at) < 400) {
+            id(ook_ok_at) = millis();                        // the same press, still held
+            signal = false;
           }
-          bool fresh = millis() - last > 400;                // one report per press
-          last = millis();
-          if (!fresh) return;
-
-          // ---- 2. On/off, or steady (= FSK: leave it to the radio)? ----
-          t0 = micros();
-          while (micros() - t0 < 3000) {
-            uint8_t v = rssi();
-            best = std::min(best, v);
-            worst = std::max(worst, v);
-          }
-          if (worst - best < 24) return;                     // less than 12 dB apart
-          int limit = (best + worst) / 2;
 
           // ---- 3. Time the changes for 2.5 packets ----
-          r->write_register(0x0E | 0x80, 0x00);              // react fast: average 2 readings
-          std::vector<int> t;
-          t.reserve(260);
-          bool on = false, level = false;
-          uint32_t since = micros();
-          t0 = since;
-          while (micros() - t0 < 130000 && t.size() < 256) {
-            level = rssi() < limit;
-            uint32_t now = micros();
-            if (level == on) continue;
-            uint32_t len = now - since;
-            if (len < 70 && !t.empty()) {                    // a blip: undo the last change
-              since = now - len - t.back();
-              t.pop_back();
-            } else {
-              if (on || !t.empty()) t.push_back(len);        // the list starts with an "on"
-              since = now;
+          if (signal && (int32_t) (millis() - next_try) >= 0) {
+            int limit = (best + worst) / 2;
+            std::vector<int> t;
+            t.reserve(260);
+            bool on = false;
+            uint32_t since = micros();
+            t0 = since;
+            while (micros() - t0 < 130000 && t.size() < 256) {
+              bool level = rssi() < limit;
+              uint32_t at = micros();
+              if (level == on) continue;
+              uint32_t len = at - since;
+              if (len < 70 && !t.empty()) {                  // a blip: undo the last change
+                since = at - len - t.back();
+                t.pop_back();
+              } else {
+                if (on || !t.empty()) t.push_back(len);      // the list starts with an "on"
+                since = at;
+              }
+              on = level;
             }
-            on = level;
+            App.feed_wdt();
+            next_try = millis() + 150;                       // not known? try again soon
+            if (t.size() >= 82) id(cx_rx).execute(t, -best / 2.0f);
           }
+
+          // ---- 4. Back to waiting for FSK packets ----
           r->write_register(0x0E | 0x80, 0x02);              // the chip's default: 8 readings
-          App.feed_wdt();
-          last = millis();
-          if (t.size() >= 82) id(cx_rx).execute(t, -best / 2.0f);
+          r->retune((uint32_t) ((${rf_frequency_khz} + trim) * 1000.0f));
 
 script:
   # ---------------------------------------------------------------------------

@@ -92,6 +92,11 @@ cc1101:
           pkt: !lambda "return std::vector<int>(x.begin(), x.end());"
           rssi: !lambda "return rssi;"
 
+globals:
+  - id: ook_ok_at              # used by the core's cx_rx (on/off remotes: SX127x only)
+    type: uint32_t
+    initial_value: "0"
+
 script:
   # ---------------------------------------------------------------------------
   #  radio_ook_send: the caixianlin protocol isn't written for the CC1101 yet.

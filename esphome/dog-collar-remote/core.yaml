@@ -669,6 +669,7 @@ script:
                      (unsigned) times.size(), rssi);
             return;
           }
+          id(ook_ok_at) = millis();                  // known: don't report this press twice
           static const char *const NAMES[] = {"", "shock", "vibrate", "beep", "light"};
           int ch = (b[2] >> 4) + 1;
           const char *mode = NAMES[b[2] & 0x0F];
