@@ -389,6 +389,9 @@ globals:
   - id: ook_ok_at        # millis() when a known on/off or smartpet remote was last heard
     type: uint32_t
     initial_value: "0"
+  - id: ook_press_over   # it has been silent since the last press that was heard
+    type: bool
+    initial_value: "true"
   - id: ook_again        # cx_rx wants another look right away, to be sure
     type: bool
     initial_value: "false"
@@ -500,10 +503,10 @@ script:
             - script.execute: tx_once                 # first packet now
             # Then repeat while held. The collar goes on for about one interval
             # after each packet, so the last one goes out early enough for that
-            # to end within the hold time as well.
+            # to end within the hold time as well. (A packet takes 250 ms itself.)
             - while:
                 condition:
-                  lambda: "return (int32_t) (id(g_end_ms) - (millis() + 2 * id(g_interval_ms))) >= 0;"
+                  lambda: "return (int32_t) (id(g_end_ms) - (millis() + 2 * id(g_interval_ms) + 250)) >= 0;"
                 then:
                   - delay: !lambda "return id(g_interval_ms);"
                   - script.execute: tx_once
@@ -709,7 +712,6 @@ script:
                 condition:
                   lambda: "return !id(g_tx_error).empty();"
                 then:
-                  - delay: 30ms
                   - script.execute: radio_ook_send
             - lambda: "id(g_ook_count) = 2;"             # then 2 at a time: quick to stop
             - while:
@@ -802,7 +804,7 @@ script:
           auto report = [&](const std::string &rid, const std::string &press) -> bool {
             static std::vector<std::string> sure;
             static std::string maybe, last_press;
-            static uint32_t maybe_at = 0, last_at = 0;
+            static uint32_t maybe_at = 0;
             const uint32_t now = millis();
             if (std::find(sure.begin(), sure.end(), rid) == sure.end()) {
               if (maybe != rid || now - maybe_at > 5000) {
@@ -815,9 +817,9 @@ script:
               sure.push_back(rid);
             }
             id(ook_ok_at) = now;
-            const bool same = press == last_press && now - last_at < 900;
+            const bool same = press == last_press && !id(ook_press_over);
             last_press = press;
-            last_at = now;
+            id(ook_press_over) = false;
             return !same;
           };
           uint8_t w[12];
@@ -960,6 +962,8 @@ script:
 interval:
   # ---- Connection to Home Assistant lost while a command is held? Its
   #      "release" can't reach us any more, so stop repeating. ----
+  # (If HA vanishes without closing the connection, or an ESPHome log window is
+  #  open as well, this doesn't notice; then the hold limit ends it.)
   - interval: 200ms
     then:
       - if:

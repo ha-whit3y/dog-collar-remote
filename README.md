@@ -69,7 +69,8 @@ The integration page shows them in two groups, **Physical transmitters** and
   and press a button on the collar's remote near any physical transmitter. The
   collar is added, and its virtual transmitter too if that remote is new. (A
   remote pressed at any other time shows up as *Discovered* on the
-  Integrations page. The same **Add** menu also lets you type things in.)
+  Integrations page. The same **Add** menu also lets you type things in. If a
+  remote was just discovered, Home Assistant shows that first.)
 * **Holding a button works like the real remote**: press = one packet, hold =
   keeps repeating until you let go (or until the collar's longest-hold limit).
 

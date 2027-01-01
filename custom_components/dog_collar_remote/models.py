@@ -117,3 +117,12 @@ def normalize_remote_id(text: str, digits: int = 8) -> str | None:
     if len(hexdigits) != digits or any(c not in "0123456789abcdefABCDEF" for c in hexdigits):
         return None
     return hexdigits.upper()
+
+
+def offer_id(model: RemoteModel, remote_id: str, channel: int) -> str:
+    """Unique ID of the Discovered offer for a remote + channel.
+
+    (The DT-61's have no model in them: "Ignore" from before 3.1 still counts.)
+    """
+    prefix = "" if model is DT61 else f"{model.key}_"
+    return f"collar_{prefix}{remote_id}_{channel}"

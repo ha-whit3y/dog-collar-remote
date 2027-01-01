@@ -93,7 +93,7 @@ from .const import (
     SENT_SENSOR_NAME,
     SIGNAL_TRANSMITTER_UPDATED,
 )
-from .models import MODELS, RemoteModel, model_for_protocol
+from .models import MODELS, RemoteModel, model_for_protocol, offer_id
 from .store import collar_on, find_remote, heard_collar, update_item
 
 _LOGGER = logging.getLogger(__name__)
@@ -379,6 +379,7 @@ class Hub:
         collar.channel = channel
         update_item(self.hass, KIND_COLLARS, collar.item_id, **{CONF_CHANNEL: channel})
         async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+        self._async_close_known_offers()
         await self._async_end_hold(collar)
 
     async def async_set_remote_id(self, remote: Remote, remote_id: str) -> None:
@@ -396,6 +397,18 @@ class Hub:
         if remote.device_id:
             dr.async_get(self.hass).async_update_device(remote.device_id, serial_number=remote_id)
         self._async_remote_changed(remote)
+        self._async_close_known_offers()
+
+    @callback
+    def _async_close_known_offers(self) -> None:
+        """Take away Discovered cards of remotes that now belong to a collar."""
+        flows = self.hass.config_entries.flow
+        for flow in flows.async_progress_by_handler(DOMAIN):
+            offer = flow["context"].get("unique_id")
+            for collar in self.collars.values():
+                if offer == offer_id(collar.remote.model, collar.remote_id, collar.channel):
+                    flows.async_abort(flow["flow_id"])
+                    break
 
     # ------------------------------------------------------------------------
     #  Following the transmitters' firmware
@@ -527,7 +540,7 @@ class Hub:
                 "esphome", f"{tx.node}_{FW_SEND}"
             ):
                 raise HomeAssistantError(
-                    f"{tx.name} needs newer firmware for this kind of collar (3.3 or later). "
+                    f"{tx.name} needs newer firmware for this kind of collar (3.4 or later). "
                     "Install it again from the ESPHome Device Builder."
                 )
             # Either the transmitter is offline / not set up in ESPHome, or it
@@ -735,6 +748,7 @@ class Hub:
                         )
                 except HomeAssistantError as err:
                     error = error or err
+                    await others                     # its release first, then its stop
                     collar.last_sent, collar.last_sent_at, collar.last_transmitter = before
                     async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
                     continue
@@ -775,9 +789,16 @@ class Hub:
     #  "Auto-add from remote": wait for the next press
     # ------------------------------------------------------------------------
     @property
-    def can_hear(self) -> bool:
-        """True if at least one transmitter's firmware has a "Heard packet" sensor."""
-        return any(tx.heard_entity for tx in self.transmitters.values())
+    def listening(self) -> list[Transmitter]:
+        """The transmitters that can hear remotes right now (online, and with that sensor)."""
+        states = self.hass.states
+        return [
+            tx
+            for tx in self.transmitters.values()
+            if tx.heard_entity
+            and (state := states.get(tx.heard_entity)) is not None
+            and state.state != "unavailable"
+        ]
 
     async def async_wait_for_remote(self, timeout: float) -> tuple[str, str, int] | None:
         """Wait up to `timeout` seconds for any remote to be pressed near any transmitter.
@@ -835,10 +856,9 @@ class Hub:
             return
         if len(remote_id) != model.id_digits or any(c not in "0123456789ABCDEF" for c in remote_id):
             return
-        # Real remotes use channels 1-8. Older firmware (before 3.0) passed on
-        # radio noise that happened to have a valid CRC, e.g. "channel 81";
-        # never offer that as a collar.
-        if not 1 <= channel <= 8:
+        # Radio noise can look like a packet now and then, e.g. with "channel
+        # 81"; never offer that as a collar.
+        if not 1 <= channel <= model.channels:
             _LOGGER.debug("Ignoring heard packet with impossible channel %s", channel)
             return
 

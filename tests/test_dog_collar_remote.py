@@ -450,9 +450,10 @@ async def test_stop_releases_others_even_if_it_fails(hass: HomeAssistant, esphom
     rex = _device(hass, "Rex").id
     await _call(hass, DOMAIN, "press", collar=rex, mode="beep", hold=True)       # through Kitchen
     hass.services.async_remove("esphome", "collar_transmitter_stop")
-    with pytest.raises(HomeAssistantError):
-        await _call(hass, DOMAIN, "stop", collar=rex, transmitter=_device(hass, "Collar Transmitter").id)
-    assert fw_calls2[-1][0] == "release"
+    # ...and then sends the stop itself.
+    await _call(hass, DOMAIN, "stop", collar=rex, transmitter=_device(hass, "Collar Transmitter").id)
+    assert [c[0] for c in fw_calls2[-2:]] == ["release", "stop"]
+    assert hass.states.get("sensor.rex_last_command").attributes["last_transmitter"] == "Collar Kitchen"
 
 
 async def test_failed_send_is_shown(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
@@ -543,7 +544,7 @@ async def test_blackdog(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
     hass.states.async_set("sensor.collar_transmitter_heard_packet", "1A2B3C4D5E|2|shock|7|1|smartpet")
     await hass.async_block_till_done()
     (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
-    assert flow["context"]["title_placeholders"]["name"] == "BLACKDOG OT9 · channel 2"
+    assert flow["context"]["title_placeholders"]["name"] == "BLACKDOG OT9 · channel 2 (remote 1A2B3C4D5E)"
     await hass.config_entries.flow.async_configure(
         flow["flow_id"], {"name": "Rex", "shock_enabled": True, "max_shock": 20, "max_hold": 5}
     )
@@ -609,7 +610,7 @@ async def test_press_any_remote_to_identify(hass: HomeAssistant, esphome_entry, 
     hass.states.async_set(heard, "1A2B|3|vibrate|50|3|caixianlin")
     await hass.async_block_till_done()
     (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
-    assert flow["context"]["title_placeholders"]["name"] == "SLOPEHILL 880 · channel 3"
+    assert flow["context"]["title_placeholders"]["name"] == "SLOPEHILL 880 · channel 3 (remote 1A2B)"
     result = await hass.config_entries.flow.async_configure(
         flow["flow_id"], {"name": "Bella", "shock_enabled": False, "max_shock": 20, "max_hold": 5}
     )
@@ -685,7 +686,7 @@ async def test_discovery_adds_collar(hass: HomeAssistant, esphome_entry, fw_call
     await hass.async_block_till_done()
     flows = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
     assert len(flows) == 1
-    assert flows[0]["context"]["title_placeholders"]["name"] == "DT-61(2/3) · channel 2"
+    assert flows[0]["context"]["title_placeholders"]["name"] == "DT-61(2/3) · channel 2 (remote 4C12A0E7)"
 
     result = await hass.config_entries.flow.async_configure(
         flows[0]["flow_id"], {"name": "Bella", "shock_enabled": False, "max_shock": 20, "max_hold": 5}
@@ -761,6 +762,7 @@ async def test_noise_channel_not_offered(hass: HomeAssistant, esphome_entry, fw_
     """A heard 'packet' with an impossible channel (radio noise) is ignored."""
     await _setup(hass, [esphome_entry], {})
     hass.states.async_set("sensor.collar_transmitter_heard_packet", "FAD218CF|81|beep|1|3")
+    hass.states.async_set("sensor.collar_transmitter_heard_packet", "1A2B3C4D5E|3|beep|1|1|smartpet")   # has 2
     await hass.async_block_till_done()
     assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
 
@@ -777,3 +779,19 @@ async def test_transmitter_model_shows_radio_chip(hass: HomeAssistant, esphome_e
     assert device.model == "ESP32 + SX127x transmitter"
     st = hass.states.get("sensor.collar_transmitter_status")
     assert st.state == "online" and st.attributes["radio"] == "SX127x"
+
+
+async def test_outdated_offer_goes_away(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    await _setup(hass, [esphome_entry], {"Rex": COLLAR_DATA})
+    hass.states.async_set("sensor.collar_transmitter_heard_packet", "4C12A0E7|1|beep|1|1")
+    await hass.async_block_till_done()
+    assert len(hass.config_entries.flow.async_progress_by_handler(DOMAIN)) == 1
+    (text,) = [e.entity_id for e in er.async_entries_for_device(er.async_get(hass), _device(hass, "Remote 1A2B3C4D").id)]
+    await _call(hass, "text", "set_value", entity_id=text, value="4C12A0E7")
+    assert not hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+
+
+async def test_cannot_listen_while_offline(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    await _setup(hass, [esphome_entry], {})
+    hass.states.async_set("sensor.collar_transmitter_heard_packet", "unavailable")
+    assert (await _menu(hass, "learn"))["reason"] == "cannot_hear"

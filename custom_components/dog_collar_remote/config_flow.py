@@ -68,7 +68,7 @@ from .const import (
     SHOCK_CEILING,
 )
 from .legacy import async_remove_legacy, legacy_items
-from .models import DT61, MODELS, RemoteModel, normalize_remote_id
+from .models import MODELS, RemoteModel, normalize_remote_id, offer_id
 from .store import (
     add_items,
     async_remove_item_device,
@@ -194,15 +194,6 @@ def _name_and_limits_schema(channel: int, values: dict[str, Any] | None = None) 
     )
 
 
-def _offer_id(model: RemoteModel, remote_id: str, channel: int) -> str:
-    """Unique ID of the Discovered offer for a remote + channel.
-
-    (The DT-61's have no model in them: "Ignore" from before 3.1 still counts.)
-    """
-    prefix = "" if model is DT61 else f"{model.key}_"
-    return f"collar_{prefix}{remote_id}_{channel}"
-
-
 class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
     """Adds transmitters, remotes and collars."""
 
@@ -257,7 +248,7 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
     @callback
     def _close_offer(self, model: RemoteModel, remote_id: str, channel: int) -> None:
         """This collar is being added: take its Discovered card away, if it has one."""
-        offer = _offer_id(model, remote_id, channel)
+        offer = offer_id(model, remote_id, channel)
         for flow in self.hass.config_entries.flow.async_progress_by_handler(DOMAIN):
             if flow["flow_id"] != self.flow_id and flow["context"].get("unique_id") == offer:
                 self.hass.config_entries.flow.async_abort(flow["flow_id"])
@@ -356,11 +347,20 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         if not remotes:
             return self.async_abort(reason="no_remotes")
 
+        def free(item_id: str) -> int | None:
+            """Its first channel without a collar."""
+            model = MODELS.get(remotes[item_id][CONF_MODEL])
+            for c in range(1, (model.channels if model else 1) + 1):
+                if not collar_on(self.hass, item_id, c):
+                    return c
+            return None
+
         errors: dict[str, str] = {}
         values = user_input or {}
         chosen = values.get(CONF_REMOTE)
         if chosen not in remotes:
-            chosen = next(iter(remotes))
+            # Suggest one that still has a free channel.
+            chosen = next((i for i in remotes if free(i)), next(iter(remotes)))
         elif user_input is not None:
             channel = int(user_input[CONF_CHANNEL])
             remote = remotes[chosen]
@@ -378,7 +378,6 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
 
         channels = max(m.channels for m in MODELS.values())
-        free = next((c for c in range(1, channels + 1) if not collar_on(self.hass, chosen, c)), 1)
         schema = {
             vol.Required(CONF_NAME, default=values.get(CONF_NAME, "")): selector.TextSelector(),
             vol.Required(CONF_REMOTE, default=chosen): selector.SelectSelector(
@@ -393,7 +392,7 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
                 )
             ),
             vol.Required(
-                CONF_CHANNEL, default=int(values.get(CONF_CHANNEL) or free)
+                CONF_CHANNEL, default=int(values.get(CONF_CHANNEL) or free(chosen) or 1)
             ): selector.NumberSelector(
                 selector.NumberSelectorConfig(
                     min=1, max=channels, step=1, mode=selector.NumberSelectorMode.BOX
@@ -410,8 +409,8 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         """
         hub = self.hass.data.get(DOMAIN)
         if self._listen_task is None:
-            if hub is None or not hub.can_hear:
-                # No transmitter, or firmware without the "Heard packet" sensor.
+            if hub is None or not hub.listening:
+                # None, none online, or firmware without the "Heard packet" sensor.
                 return self.async_abort(reason="cannot_hear")
             self._listen_task = self.hass.async_create_task(
                 hub.async_wait_for_remote(LEARN_TIMEOUT), "dog collar learn from remote"
@@ -423,7 +422,7 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
                 progress_task=self._listen_task,
                 description_placeholders={
                     "transmitter": ", ".join(
-                        sorted(t.name for t in hub.transmitters.values() if t.heard_entity)
+                        sorted(t.name for t in hub.listening)
                     ),
                     "seconds": str(LEARN_TIMEOUT),
                 },
@@ -486,11 +485,13 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         channel = int(discovery_info[CONF_CHANNEL])
         # One offer per remote+channel. If the user pressed Ignore before, HA
         # aborts here and doesn't ask again.
-        await self.async_set_unique_id(_offer_id(model, remote_id, channel))
+        await self.async_set_unique_id(offer_id(model, remote_id, channel))
         self._abort_if_unique_id_configured()
         self._heard = (model.key, remote_id, channel)
         self._heard_by = discovery_info["heard_by"]
-        self.context["title_placeholders"] = {"name": f"{model.name} · channel {channel}"}
+        self.context["title_placeholders"] = {
+            "name": f"{model.name} · channel {channel} (remote {remote_id})"
+        }
         return await self.async_step_discovery_confirm()
 
     async def async_step_discovery_confirm(

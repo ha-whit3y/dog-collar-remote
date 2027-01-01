@@ -134,6 +134,7 @@ interval:
           // the next time: 400 ms after a known one (a held button), longer
           // and longer if nothing can be made of it, as each look takes 130 ms.
           static uint32_t last_try = 0, gap = 0, fails = 0;
+          static int quiet = 0;                              // looks in a row without a signal
           auto *r = id(radio);
           if (!id(g_radio_ok) || id(ook_ready) || id(ook_pause) || r->is_transmitting()) {
             busy_since = 0;
@@ -193,9 +194,11 @@ interval:
           const uint8_t wide_best = best, wide_worst = worst;
           if (!signal && !steady) {
             gap = 0;                                         // silence: the next signal is new
+            if (quiet < 3 && ++quiet == 3) id(ook_press_over) = true;    // (not just one weak moment)
             fails = 0;
-          } else if (!due()) {
-            signal = steady = false;
+          } else {
+            quiet = 0;
+            if (!due()) signal = steady = false;
           }
           // FSK: listen with a narrow receiver on the upper of its two
           // frequencies. There the strength goes up and down with the data.
@@ -396,7 +399,9 @@ script:
           then:
             - script.execute: radio_fsk_setup      # was set up for OOK or the recorder
       # Up to 3 times: a packet that has just come in makes the radio "busy" for
-      # a moment, and a Stop must not get lost because of that.
+      # a moment, and a Stop must not get lost because of that. Without any
+      # pause: nothing may come in between, or a shock could go out after its
+      # release. (radio_fsk_setup drops the waiting packet.)
       - repeat:
           count: 3
           then:
@@ -410,7 +415,6 @@ script:
                         lambda: "return !id(g_tx_error).empty();"
                       then:
                         - script.execute: radio_fsk_setup
-                        - delay: 30ms
 
   - id: radio_try_send
     then:

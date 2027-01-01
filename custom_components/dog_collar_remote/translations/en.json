@@ -29,7 +29,7 @@
       },
       "remote": {
         "title": "Add a virtual transmitter",
-        "description": "The handheld remote to reproduce. Easier: go back and choose auto-add, which fills this in when you press the remote.\n\nFor SLOPEHILL 880 collars you can also leave the remote ID empty. That makes a new remote that exists only in Home Assistant; then add a collar and use its **Pair collar** button.",
+        "description": "The handheld remote to reproduce. Easier: close this, select **Add** again and choose auto-add, which fills this in when you press the remote.\n\nFor SLOPEHILL 880 collars you can also leave the remote ID empty. That makes a new remote that exists only in Home Assistant; then add a collar and use its **Pair collar** button.",
         "data": {
           "model": "Model",
           "remote_id": "Remote ID",
@@ -43,7 +43,7 @@
       },
       "collar": {
         "title": "Add a collar",
-        "description": "Choose the virtual transmitter this collar belongs to, and its channel. Easier: go back and choose auto-add, which fills them in when you press the collar's remote.",
+        "description": "Choose the virtual transmitter this collar belongs to, and its channel. Easier: close this, select **Add** again and choose auto-add, which fills them in when you press the collar's remote.",
         "data": {
           "name": "Name",
           "remote": "Virtual transmitter",
@@ -109,9 +109,9 @@
       "group_disabled": "\"{group}\" is disabled. Enable it on the integration page first.",
       "already_configured": "That is already set up.",
       "already_learned": "Remote {remote_id} channel {channel} is already set up as {name}.",
-      "cannot_hear": "None of your physical transmitters can listen. Add one first, or install the Dog Collar Remote firmware on it, then try again.",
-      "no_esphome_devices": "No ESPHome devices are set up yet. Add the transmitter in the ESPHome integration first.",
-      "no_more_esphome": "There is no ESPHome device left to add. Set the new transmitter up in the ESPHome integration first.",
+      "cannot_hear": "None of your physical transmitters can listen right now. Check that one is added, online and running the Dog Collar Remote firmware, then try again.",
+      "no_esphome_devices": "No ESPHome device is online. Add the transmitter in the ESPHome integration first, or check that it has power.",
+      "no_more_esphome": "There is no other ESPHome device online. Set the new transmitter up in the ESPHome integration first, or check that it has power.",
       "no_remotes": "Add a virtual transmitter first, or auto-add the collar by pressing its remote, which adds both."
     }
   },
