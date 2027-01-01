@@ -114,6 +114,23 @@ async def async_migrate(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 @callback
+def async_clear_subentries(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Take every entity and device that is left in a sub-entry out of it.
+
+    Normally async_migrate has done that. But HA saves the entries sooner than
+    the registries, so after a power cut in between, the entry is in the new
+    layout while its devices are still in the old one.
+    """
+    ent_reg, dev_reg = er.async_get(hass), dr.async_get(hass)
+    for ent in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
+        if ent.config_subentry_id:
+            ent_reg.async_update_entity(ent.entity_id, config_subentry_id=None)
+    for device in list(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)):
+        if device.config_subentry_id:
+            dev_reg.async_update_device(device.id, new_config_subentry_id=None)
+
+
+@callback
 def async_start_pending(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Make the physical group from transmitters that were set aside, if any."""
     if pending := entry.data.get(CONF_PENDING):
@@ -128,8 +145,9 @@ def async_start_pending(hass: HomeAssistant, entry: ConfigEntry) -> None:
 def async_take_over(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """The physical group is being set up: move its devices here from the virtual one."""
     virtual = group_entry(hass, GROUP_VIRTUAL)
-    if virtual is None or not virtual.data.get(CONF_PENDING):
+    if virtual is None:
         return
+    async_clear_subentries(hass, virtual)
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)
     ours = {(DOMAIN, item_id) for item_id in entry.data.get(KIND_TRANSMITTERS, {})}
@@ -140,6 +158,15 @@ def async_take_over(hass: HomeAssistant, entry: ConfigEntry) -> None:
             if ent.config_entry_id == virtual.entry_id:
                 ent_reg.async_update_entity(ent.entity_id, config_entry_id=entry.entry_id)
         dev_reg.async_update_device(device.id, new_config_entry_id=entry.entry_id)
-    hass.config_entries.async_update_entry(
-        virtual, data={k: v for k, v in virtual.data.items() if k != CONF_PENDING}
-    )
+    if CONF_PENDING not in virtual.data:
+        return
+    # Those that aren't in this group yet stay pending (the import is still to come).
+    left = {
+        i: d
+        for i, d in virtual.data[CONF_PENDING].items()
+        if i not in entry.data.get(KIND_TRANSMITTERS, {})
+    }
+    data = {k: v for k, v in virtual.data.items() if k != CONF_PENDING}
+    if left:
+        data[CONF_PENDING] = left
+    hass.config_entries.async_update_entry(virtual, data=data)

@@ -28,7 +28,8 @@ Which transmitter sends:
            first one that is online, by name;
 * release: the one the collar was last sent through (that's the one
            repeating) and the one asked for, else every transmitter;
-* stop:    a Stop (Beep 1) through the collar's last transmitter, and a
+* stop:    a Stop (Beep 1) through the collar's last transmitter (or, if that
+           is offline, one that isn't), and a
            release on every other one, so nothing keeps repeating anywhere.
 
 Entities and services never call ESPHome directly; they all go through
@@ -44,7 +45,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, ConfigEntry
-from homeassistant.const import CONF_NAME
+from homeassistant.const import CONF_NAME, EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import (
@@ -251,6 +252,12 @@ class Hub:
         self._remote_waiters: list[asyncio.Future[tuple[str, str, int]]] = []
         # Renaming a device in HA renames the item (card, messages).
         hass.bus.async_listen(dr.EVENT_DEVICE_REGISTRY_UPDATED, self._async_device_updated)
+        # HA shuts down: nobody is left to release a button that is held.
+        hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, self._async_ha_stops)
+
+    async def _async_ha_stops(self, _event: Event) -> None:
+        for collar in list(self.collars.values()):
+            await self._async_end_hold(collar)
 
     # ------------------------------------------------------------------------
     #  Loading and unloading the two groups
@@ -290,7 +297,7 @@ class Hub:
     async def async_forget_transmitter(self, item_id: str) -> None:
         if (tx := self.transmitters.get(item_id)) is None:
             return
-        for collar in self.collars.values():
+        for collar in list(self.collars.values()):
             if collar.last_transmitter == item_id:
                 await self._async_end_hold(collar)
                 collar.last_transmitter = None
@@ -354,11 +361,13 @@ class Hub:
         if collar.holding == MODE_SHOCK:
             await self._async_end_hold(collar)       # it may be above the new limit
 
-    @callback
-    def async_set_max_hold(self, collar: Collar, seconds: float) -> None:
+    async def async_set_max_hold(self, collar: Collar, seconds: float) -> None:
+        lower = seconds < collar.max_hold
         collar.max_hold = seconds
         update_item(self.hass, KIND_COLLARS, collar.item_id, **{CONF_MAX_HOLD: seconds})
         async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+        if lower:
+            await self._async_end_hold(collar)       # it was started with the longer one
 
     async def async_set_channel(self, collar: Collar, channel: int) -> None:
         if other := collar_on(self.hass, collar.remote.item_id, channel, ignore=collar.item_id):
@@ -366,10 +375,11 @@ class Hub:
             raise ServiceValidationError(
                 f"{name} is already on channel {channel} of {collar.remote.name}."
             )
-        await self._async_end_hold(collar)
+        # (Nothing waits between the check and this, so two can't both get it.)
         collar.channel = channel
         update_item(self.hass, KIND_COLLARS, collar.item_id, **{CONF_CHANNEL: channel})
         async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+        await self._async_end_hold(collar)
 
     async def async_set_remote_id(self, remote: Remote, remote_id: str) -> None:
         """Change the ID a virtual transmitter sends; its collars stay attached."""
@@ -378,7 +388,7 @@ class Hub:
             raise ServiceValidationError(
                 "There is already a virtual transmitter with this model and remote ID."
             )
-        for collar in self.collars.values():
+        for collar in list(self.collars.values()):
             if collar.remote is remote:
                 await self._async_end_hold(collar)
         remote.remote_id = remote_id
@@ -461,11 +471,14 @@ class Hub:
         """The firmware says a command didn't go out: show that, not the command."""
         if state is None or not state.state.startswith(SENT_FAILED):
             return
-        collar = self.collars.get(self.last_collar_id or "")
+        # The collar that this transmitter sent to last.
+        collar = max(
+            (c for c in self.collars.values() if c.last_transmitter == tx.item_id and c.last_sent_at),
+            key=lambda c: c.last_sent_at,
+            default=None,
+        )
         if (
             collar is None
-            or collar.last_transmitter != tx.item_id
-            or collar.last_sent_at is None
             or (dt_util.utcnow() - collar.last_sent_at).total_seconds() > 60
         ):
             return                                   # not one of ours, or an old one
@@ -606,6 +619,8 @@ class Hub:
 
         # Noted before sending, so a release or a settings change that comes in
         # while the firmware answers knows what to stop.
+        # (`held`: still going on if this press fails.)
+        held = collar.holding if collar.last_transmitter == tx.item_id else None
         collar.last_transmitter = tx.item_id
         collar.holding = mode if hold_s > 0 else None
         # (Recorded first as well, or it would overwrite the firmware's "failed".)
@@ -615,7 +630,7 @@ class Hub:
         try:
             await self._async_send(tx, collar, mode, level, hold_s)
         except HomeAssistantError:
-            collar.holding = None
+            collar.holding = collar.holding or held
             collar.last_sent, collar.last_sent_at = before
             async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
             raise
@@ -649,8 +664,13 @@ class Hub:
                 f"{collar.remote.model.name} collars can't be paired from Home Assistant."
             )
         tx = self.get_transmitter(transmitter_id)
+        if collar.last_transmitter != tx.item_id:
+            await self._async_end_hold(collar)       # another one is still repeating
+        # (Recorded first: see async_press.)
+        self._async_record_sent(collar, tx, "Pair", announce=False)
+        collar.holding = MODE_BEEP
         await self._async_send(tx, collar, MODE_BEEP, 0, PAIR_SECONDS)
-        self._async_record_sent(collar, tx, "Pair")
+        self._async_announce(collar, tx, "Pair")
 
     async def async_release(
         self, item_id: str | None = None, transmitter_id: str | None = None
@@ -684,9 +704,10 @@ class Hub:
 
         The collar drops whatever it's doing when a new packet arrives, so a
         short beep is the quickest way to end a vibrate or shock early. The
-        beep goes through one transmitter (the one asked for, else the
-        collar's last one, else the first); every other transmitter gets a
-        release, even if the beep fails, so nothing keeps repeating anywhere.
+        beep goes through one transmitter: the one asked for, else the collar's
+        last one. If that one can't be reached, another one that is online does
+        it. Every other transmitter gets a release, even if the beep fails, so
+        nothing keeps repeating anywhere.
         """
         target_id = item_id or self.last_collar_id
         if target_id is None or target_id not in self.collars:
@@ -696,18 +717,32 @@ class Hub:
         collar = self.collars[target_id]
         collar.holding = None
         wanted = transmitter_id or collar.last_transmitter
-        tx = self.get_transmitter(wanted if wanted in self.transmitters else None)
-        others = self.hass.async_create_task(self._async_release_all(except_id=tx.item_id))
+        first = self.get_transmitter(wanted if wanted in self.transmitters else None)
+        others = self.hass.async_create_task(self._async_release_all(except_id=first.item_id))
+        error: HomeAssistantError | None = None
         try:
-            if collar.remote.model.protocol:
-                await self._async_send(tx, collar, "stop", 0, 0.0)
-            else:
-                await self._async_call_fw(
-                    tx, FW_STOP, {"remote_id": collar.remote_id, "channel": collar.channel}
-                )
+            rest = sorted((t for t in self.transmitters.values() if t is not first), key=lambda t: not t.online)
+            for tx in (first, *rest):
+                before = (collar.last_sent, collar.last_sent_at, collar.last_transmitter)
+                # (Recorded first: see async_press.)
+                self._async_record_sent(collar, tx, "Stop", announce=False)
+                try:
+                    if collar.remote.model.protocol:
+                        await self._async_send(tx, collar, "stop", 0, 0.0)
+                    else:
+                        await self._async_call_fw(
+                            tx, FW_STOP, {"remote_id": collar.remote_id, "channel": collar.channel}
+                        )
+                except HomeAssistantError as err:
+                    error = error or err
+                    collar.last_sent, collar.last_sent_at, collar.last_transmitter = before
+                    async_dispatcher_send(self.hass, SIGNAL_COLLAR_UPDATED.format(collar.item_id))
+                    continue
+                self._async_announce(collar, tx, "Stop")
+                return
         finally:
             await others
-        self._async_record_sent(collar, tx, "Stop")
+        raise error
 
     @callback
     def _async_record_sent(

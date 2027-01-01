@@ -69,7 +69,16 @@ from .const import (
 )
 from .legacy import async_remove_legacy, legacy_items
 from .models import DT61, MODELS, RemoteModel, normalize_remote_id
-from .store import add_items, collar_on, find_remote, group_entry, heard_collar, items
+from .store import (
+    add_items,
+    async_remove_item_device,
+    collar_on,
+    find_remote,
+    group_entry,
+    heard_collar,
+    items,
+    remove_item,
+)
 
 # ESPHome stores the device's node name under this key in its config entry.
 _ESPHOME_DEVICE_NAME = "device_name"
@@ -215,6 +224,10 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
         """Put items into their group; make the group if this is its first."""
         entry = group_entry(self.hass, group)
         if entry is not None:
+            if entry.disabled_by:
+                return self.async_abort(
+                    reason="group_disabled", description_placeholders={"group": entry.title}
+                )
             add_items(self.hass, entry, new)
             return self.async_abort(reason="added", description_placeholders={"name": name})
         # Not `raise_on_progress`: another dialog being open is no reason to stop.
@@ -525,4 +538,11 @@ class DogCollarRemoteConfigFlow(ConfigFlow, domain=DOMAIN):
 
     async def async_step_import(self, import_data: dict[str, Any]) -> ConfigFlowResult:
         """The transmitters that were set aside get their own group."""
+        # The same ESP32 may have been added by hand meanwhile. Keep the old
+        # item: its device and entity are the ones in use.
+        again = {d.get(CONF_ESPHOME_ENTRY) for d in import_data[KIND_TRANSMITTERS].values()}
+        for item_id, data in items(self.hass, KIND_TRANSMITTERS).items():
+            if data.get(CONF_ESPHOME_ENTRY) in again and item_id not in import_data[KIND_TRANSMITTERS]:
+                remove_item(self.hass, KIND_TRANSMITTERS, item_id)
+                async_remove_item_device(self.hass, item_id)
         return await self._async_add(GROUP_PHYSICAL, import_data, "")

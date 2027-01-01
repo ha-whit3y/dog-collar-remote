@@ -113,7 +113,9 @@ class DogCollarRemoteCard extends HTMLElement {
     this._selectedTx = null;    // device_id of the selected transmitter
     this._signature = "";       // collar list fingerprint: rebuild DOM when it changes
     this._held = null;          // {deviceId, txId, mode} while a big button is held down
-    this._pendingLevel = {};    // mode -> level we just set, until HA confirms it
+    this._pending = {};         // "collar|mode" -> {level, max} we just set, until HA confirms it
+    this._errText = "";
+    this._deafUntil = 0;        // no commands before this time (see _build)
     this._errorTimer = null;
     this._menu = null;          // the open menu: {close(), refresh()}, or null
     this._drag = null;          // {mode, level} while a dial's ring is dragged
@@ -121,9 +123,23 @@ class DogCollarRemoteCard extends HTMLElement {
     this._settings = false;     // showing the settings instead of the remote
   }
 
-  /** Taken off the page (other dashboard, browser back): let go of a held button. */
+  connectedCallback() {
+    // Another app, tab or window in front: let go, as if the finger was lifted.
+    this._letGo = () => this._releaseHeld();
+    this._hidden = () => document.hidden && this._releaseHeld();
+    window.addEventListener("blur", this._letGo);
+    document.addEventListener("visibilitychange", this._hidden);
+    if (this._hass) this._render();
+  }
+
+  /** Taken off the page (other dashboard, browser back). HA may put it back later. */
   disconnectedCallback() {
+    window.removeEventListener("blur", this._letGo);
+    document.removeEventListener("visibilitychange", this._hidden);
     this._releaseHeld();
+    if (this._editing) this._editing.cancel();
+    this._drag = null;
+    this._signature = "";       // start clean when it comes back
   }
 
   // ---- Lovelace API ---------------------------------------------------------
@@ -165,32 +181,49 @@ class DogCollarRemoteCard extends HTMLElement {
       .sort((a, b) => String(a.transmitter_name).localeCompare(String(b.transmitter_name)));
   }
 
-  /** The transmitter to send through: chosen, else remembered, else configured, else first. */
-  _currentTx(txs) {
-    let pick = txs.find((t) => t.device_id === this._selectedTx);
-    if (!pick) {
-      const saved = lsGet(LS_TX_KEY);
-      pick =
-        txs.find((t) => t.device_id === saved) ||
-        txs.find((t) => this._config.transmitter && t.transmitter_name === this._config.transmitter) ||
-        txs[0];
-      if (pick) this._selectedTx = pick.device_id;
-    }
-    return pick;
+  /**
+   * Which one is selected: [it, its ID]. `list` = those available now.
+   *
+   * SAFETY: if the selected one is away for a moment (Home Assistant restarting,
+   * the integration reloading), it stays selected and "it" is null. Showing
+   * another collar instead would send the next press to the wrong dog. Only one
+   * that was really deleted is replaced.
+   */
+  _pick(list, selected, lsKey, configured, nameOf) {
+    const devices = this._hass.devices;
+    const exists = (id) =>
+      !!id && (list.some((x) => x.device_id === id) || !!(devices && devices[id]));
+    const named = configured && list.find((x) => nameOf(x) === configured);
+    const id = [selected, lsGet(lsKey), named && named.device_id, list[0] && list[0].device_id].find(exists);
+    return [list.find((x) => x.device_id === id) || null, id || null];
   }
 
-  /** The collar to show: the chosen one, else the configured one, else the first. */
+  // What was picked last is remembered per browser; separately for cards that
+  // are set to start with a certain collar or transmitter.
+  _lsKey(key, configured) {
+    return configured ? `${key}:${configured}` : key;
+  }
+
+  /** The transmitter to send through: chosen, else remembered, else configured, else first. */
+  _currentTx(txs) {
+    const want = this._config.transmitter;
+    const [tx, id] = this._pick(txs, this._selectedTx, this._lsKey(LS_TX_KEY, want), want, (t) => t.transmitter_name);
+    this._selectedTx = id;
+    return tx;
+  }
+
+  /** The collar to show; null if there is none, or if the chosen one is away. */
   _current(collars) {
-    let pick = collars.find((c) => c.device_id === this._selected);
-    if (!pick) {
-      const saved = lsGet(LS_KEY);
-      pick =
-        collars.find((c) => c.device_id === saved) ||
-        collars.find((c) => this._config.collar && c.collar_name === this._config.collar) ||
-        collars[0];
-      if (pick) this._selected = pick.device_id;
-    }
-    return pick;
+    const want = this._config.collar;
+    const [collar, id] = this._pick(collars, this._selected, this._lsKey(LS_KEY, want), want, (c) => c.collar_name);
+    this._selected = id;
+    return collar;
+  }
+
+  /** Menu entry for one that is selected but away right now. */
+  _away(id) {
+    const d = (this._hass.devices || {})[id];
+    return { id, name: (d && (d.name_by_user || d.name)) || "?", sub: "not available right now", bad: true };
   }
 
   // ---- Rendering --------------------------------------------------------------
@@ -232,8 +265,11 @@ class DogCollarRemoteCard extends HTMLElement {
     // The buttons are about to be replaced. If one is being held, its "finger
     // up" would never arrive, so stop the repeat now.
     this._releaseHeld();
+    // A tap that was meant for an open menu could now land on a button below it.
+    if (this._menu) this._deafUntil = Date.now() + 400;
     this._menu = null;                        // its elements go away too
-    this._drag = this._editing = null;
+    if (this._editing) this._editing.cancel();   // (half-typed: don't store it)
+    this._drag = null;
     this._cols = null;
     const root = this.shadowRoot;
     root.innerHTML = `<style>${STYLE}</style>`;
@@ -259,7 +295,7 @@ class DogCollarRemoteCard extends HTMLElement {
       head.appendChild(gear);
     }
 
-    if (!cur) {
+    if (!cur && !this._selected) {
       wrap.appendChild(
         el(
           "p",
@@ -280,42 +316,51 @@ class DogCollarRemoteCard extends HTMLElement {
     wrap.appendChild(
       this._picker({
         label: "Collar",
-        items: () =>
-          this._collars().map((c) => ({
+        items: () => {
+          const all = this._collars().map((c) => ({
             id: c.device_id,
             name: c.collar_name,
             sub: `${c.remote_name || c.remote_id} · channel ${c.channel}`,
-          })),
+          }));
+          return all.some((i) => i.id === this._selected) ? all : [this._away(this._selected), ...all];
+        },
         selected: () => this._selected,
         choose: (id) => {
           this._selected = id;
-          this._pendingLevel = {};
-          lsSet(LS_KEY, id);
+          lsSet(this._lsKey(LS_KEY, this._config.collar), id);
         },
       }).box
     );
+    if (!cur) {
+      wrap.appendChild(
+        el("p", "empty", "This collar isn't available right now: Home Assistant or the integration is starting, or it was turned off.")
+      );
+      return;
+    }
 
     // Transmitter menu ("Send through"). Always shown, so you can see what
     // sends and whether it's online, unless the card says show_transmitter: false.
     this._txPicker = null;
-    if (tx && this._config.show_transmitter !== false) {
+    if (this._selectedTx && this._config.show_transmitter !== false) {
       this._txPicker = this._picker({
         label: "Send through",
         over: "Send through",
         icon: ICONS.tower,
         cls: "picker-tx",
-        items: () =>
-          this._transmitters().map((t) => ({
+        items: () => {
+          const all = this._transmitters().map((t) => ({
             id: t.device_id,
             name: t.transmitter_name,
             // Radio chip + online / offline, e.g. "SX127x · online"
             sub: [t.radio, t.online ? "online" : "offline"].filter(Boolean).join(" · "),
             bad: !t.online,
-          })),
+          }));
+          return all.some((i) => i.id === this._selectedTx) ? all : [this._away(this._selectedTx), ...all];
+        },
         selected: () => this._selectedTx,
         choose: (id) => {
           this._selectedTx = id;
-          lsSet(LS_TX_KEY, id);
+          lsSet(this._lsKey(LS_TX_KEY, this._config.transmitter), id);
         },
       });
       wrap.appendChild(this._txPicker.box);
@@ -350,6 +395,7 @@ class DogCollarRemoteCard extends HTMLElement {
       center.appendChild(of);
       face.appendChild(center);
       const knob = el("div", "knob");
+      knob.appendChild(el("div", "knob-dot"));
       dial.appendChild(face);
       dial.appendChild(knob);
       col.appendChild(dial);
@@ -392,10 +438,19 @@ class DogCollarRemoteCard extends HTMLElement {
     );
 
     const stop = el("button", "stop", "STOP");
-    stop.addEventListener("click", () => this._call("stop", {}));
+    // On touching it, not on letting go: quicker, and it also works with a
+    // second finger while another button is held. ("click": keyboard and such.)
+    let stopped = 0;
+    const doStop = () => {
+      stopped = Date.now();
+      this._releaseHeld();
+      this._call("stop", {});
+    };
+    stop.addEventListener("pointerdown", (ev) => ev.button > 0 || doStop());
+    stop.addEventListener("click", () => Date.now() - stopped > 1000 && doStop());
     wrap.appendChild(stop);
 
-    this._err = el("p", "err", "");
+    this._err = el("p", "err", this._errText);
     this._err.setAttribute("role", "status");
     wrap.appendChild(this._err);
 
@@ -568,7 +623,10 @@ class DogCollarRemoteCard extends HTMLElement {
       const c = this._cols[m.key];
       if (!c || (cur.level_max && !(m.key in cur.level_max))) return;   // no level
       const max = (cur.level_max && cur.level_max[m.key]) || 1;
-      if (cur.levels && this._pendingLevel[m.key] === cur.levels[m.key]) delete this._pendingLevel[m.key];
+      const key = `${cur.device_id}|${m.key}`;
+      const pend = this._pending[key];
+      // Confirmed, or the limit changed under it: show what HA says.
+      if (pend && (pend.level === (cur.levels || {})[m.key] || pend.max !== max)) delete this._pending[key];
       const level = this._level(cur, m.key);
       c.num.textContent = String(level);
       c.of.textContent = `of ${max}`;
@@ -595,10 +653,13 @@ class DogCollarRemoteCard extends HTMLElement {
   /** The level a dial shows: being dragged, else just set, else what HA says. */
   _level(cur, mode) {
     const max = (cur.level_max && cur.level_max[mode]) || 1;
+    const pend = this._pending[`${cur.device_id}|${mode}`];
     const level =
-      this._drag && this._drag.mode === mode
+      this._drag && this._drag.mode === mode && this._drag.collar === cur.device_id
         ? this._drag.level
-        : this._pendingLevel[mode] ?? (cur.levels && cur.levels[mode]) ?? 1;
+        : pend && pend.max === max
+          ? pend.level
+          : (cur.levels && cur.levels[mode]) ?? 1;
     return Math.max(1, Math.min(level, max));
   }
 
@@ -618,25 +679,40 @@ class DogCollarRemoteCard extends HTMLElement {
   /** Set a dial: show it at once, and store it in the collar's level entity. */
   _setLevel(mode, level) {
     const cur = this._current(this._collars());
-    const ent = cur && cur.level_entities && cur.level_entities[mode];
-    if (!ent) return;
-    const next = Math.max(1, Math.min(level, cur.level_max[mode]));
-    const was = this._level(cur, mode);
-    if (next !== was) {
-      this._pendingLevel[mode] = next;
-      this._hass.callService("number", "set_value", { entity_id: ent, value: next }).catch((e) => {
-        // Not stored: show the real level again, not the one we hoped for.
-        if (this._pendingLevel[mode] === next) delete this._pendingLevel[mode];
-        this._showError(e);
+    if (!cur) return false;
+    const ent = cur.level_entities && cur.level_entities[mode];
+    if (!ent) {
+      this._showError({ message: "This level can't be set: its entity is missing or turned off" });
+      return false;
+    }
+    const max = (cur.level_max && cur.level_max[mode]) || 1;
+    const next = Math.max(1, Math.min(level, max));
+    if (next !== this._level(cur, mode)) {
+      // A held command repeats at its old level: don't let it go on.
+      if (this._held && this._held.mode === mode) this._releaseHeld();
+      const key = `${cur.device_id}|${mode}`;
+      const pend = (this._pending[key] = { level: next, max });
+      const settle = () => {
+        if (this._pending[key] === pend) delete this._pending[key];
         this._refresh();
-      });
+      };
+      this._hass.callService("number", "set_value", { entity_id: ent, value: next }).then(
+        () => setTimeout(settle, 2000),      // by then HA has reported the real one
+        (e) => {
+          this._showError(e);
+          settle();                          // not stored: show the real one again
+        }
+      );
     }
     this._refresh();
+    return true;
   }
 
   /**
-   * Turn a dial by dragging its ring (or tapping a spot on it). Only sets the
-   * level: nothing is sent to the collar.
+   * Turn a dial by dragging its handle, or tap a spot on the ring. With a mouse
+   * the ring can be dragged anywhere; on a touch screen only the handle, because
+   * a swipe over the ring is meant to scroll the page. Only sets the level:
+   * nothing is sent to the collar.
    *
    * The full circle is 1..max, clockwise from the top. Going past the top stops
    * at the end, so the level can't jump from 1 to max (or back).
@@ -652,30 +728,42 @@ class DogCollarRemoteCard extends HTMLElement {
       return ((Math.atan2(x, -y) * 180) / Math.PI + 360) % 360;
     };
     const turn = (from, to) => ((to - from + 540) % 360) - 180;      // shortest way, -180..180
+    let tap = null;          // a touch on the ring beside the handle: {id, x, y}
+    const onRing = (ev) => {
+      const b = dial.getBoundingClientRect();
+      const x = ev.clientX - (b.left + b.width / 2);
+      const y = ev.clientY - (b.top + b.height / 2);
+      return Math.hypot(x, y) >= b.width * 0.35;       // (not the face around the number)
+    };
     const show = () => {
       this._drag.level = Math.max(1, Math.min(max, Math.round((angle / 360) * max)));
       this._refresh();
     };
     dial.addEventListener("pointerdown", (ev) => {
-      if (this._drag || ev.button > 0 || ev.target.closest(".dial-center, .dial-input")) return;
+      const handle = ev.target.classList.contains("knob-dot");
+      if (this._drag || ev.button > 0 || !(handle || onRing(ev))) return;
       const cur = this._current(this._collars());
       if (!cur) return;
+      if (ev.pointerType === "touch" && !handle) {
+        tap = { id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+        return;
+      }
       ev.preventDefault();
-      if (this._editing) this._editing.commit();
+      if (this._editing) this._editing.cancel();
       try {
         dial.setPointerCapture(ev.pointerId);
       } catch (e) {
         /* ignore */
       }
-      max = cur.level_max[m.key];
+      max = (cur.level_max && cur.level_max[m.key]) || 1;
       const level = this._level(cur, m.key);
       const now = (level / max) * 360;
       last = raw(ev);
       // Near the knob: take hold of it where it is. Elsewhere: jump there.
       const off = turn(now % 360, last);
-      const grab = Math.abs(off) < 25;
+      const grab = handle || Math.abs(off) < 25;
       angle = grab ? now : last;
-      this._drag = { mode: m.key, level, id: ev.pointerId };
+      this._drag = { mode: m.key, level, id: ev.pointerId, collar: cur.device_id };
       if (!grab) show();
     });
     dial.addEventListener("pointermove", (ev) => {
@@ -692,8 +780,23 @@ class DogCollarRemoteCard extends HTMLElement {
       if (keep) this._setLevel(m.key, level);
       else this._refresh();                  // interrupted: back to what it was
     };
-    dial.addEventListener("pointerup", end(true));
-    dial.addEventListener("pointercancel", end(false));
+    dial.addEventListener("pointerup", (ev) => {
+      if (tap && tap.id === ev.pointerId) {
+        const still = Math.hypot(ev.clientX - tap.x, ev.clientY - tap.y) < 8;
+        tap = null;
+        const cur = this._current(this._collars());
+        if (still && cur) {
+          if (this._editing) this._editing.cancel();
+          const top = (cur.level_max && cur.level_max[m.key]) || 1;
+          this._setLevel(m.key, Math.round((raw(ev) / 360) * top));
+        }
+      }
+      end(true)(ev);
+    });
+    dial.addEventListener("pointercancel", (ev) => {
+      tap = null;                            // it became a scroll
+      end(false)(ev);
+    });
     dial.addEventListener("lostpointercapture", end(false));
   }
 
@@ -702,7 +805,7 @@ class DogCollarRemoteCard extends HTMLElement {
     const cur = this._current(this._collars());
     if (!cur || this._drag) return;
     if (this._editing) this._editing.commit();
-    const max = cur.level_max[m.key];
+    const max = (cur.level_max && cur.level_max[m.key]) || 1;
     const input = document.createElement("input");
     input.className = "dial-input";
     input.type = "text";                     // ("number" has spinners and can't select)
@@ -711,18 +814,21 @@ class DogCollarRemoteCard extends HTMLElement {
     input.value = String(this._level(cur, m.key));
     input.setAttribute("aria-label", `${m.label} level, 1 to ${max}`);
     let open = true;
+    /** Returns false if what was typed can't be used. */
     const close = (keep) => {
-      if (!open) return;
+      if (!open) return true;
       open = false;
       this._editing = null;
       const typed = input.value.trim();
       input.remove();
       center.style.display = "";
-      if (keep && /^\d+$/.test(typed)) {
-        const n = Number(typed);
-        if (n < 1 || n > max) this._showError({ message: `${m.label} goes from 1 to ${max}` });
-        else this._setLevel(m.key, n);
+      if (!keep) return true;
+      const n = /^\d+$/.test(typed) ? Number(typed) : 0;
+      if (n < 1 || n > max) {
+        this._showError({ message: `${m.label} goes from 1 to ${max}` });
+        return false;
       }
+      return this._setLevel(m.key, n);
     };
     input.addEventListener("keydown", (e) => {
       e.stopPropagation();                   // not HA's keyboard shortcuts
@@ -733,7 +839,7 @@ class DogCollarRemoteCard extends HTMLElement {
       }
     });
     input.addEventListener("blur", () => close(true));
-    this._editing = { mode: m.key, commit: () => close(true) };
+    this._editing = { mode: m.key, commit: () => close(true), cancel: () => close(false) };
     center.style.display = "none";
     face.appendChild(input);
     input.focus();
@@ -763,7 +869,10 @@ class DogCollarRemoteCard extends HTMLElement {
     const set = (domain, service, entity_id, data) =>
       this._hass
         .callService(domain, service, { entity_id, ...data })
-        .catch((e) => this._showError(e))
+        .catch((e) => {
+          this._showError(e);
+          this._signature = "";              // put the real values back
+        })
         .then(() => this._render());
 
     const section = (kind, name, details, links) => {
@@ -872,7 +981,7 @@ class DogCollarRemoteCard extends HTMLElement {
         ]
       );
     }
-    this._err = el("p", "err", "");
+    this._err = el("p", "err", this._errText);
     this._err.setAttribute("role", "status");
     wrap.appendChild(this._err);
   }
@@ -885,8 +994,10 @@ class DogCollarRemoteCard extends HTMLElement {
    * Keyboard: Space/Enter down/up does the same.
    */
   _wireHold(btn, mode) {
+    let handled = 0;          // when a pointer or key last did something here
     const down = (ev) => {
-      if (this._held) return;
+      if (this._held || ev.button > 0) return;       // (not the right mouse button)
+      handled = Date.now();
       if (ev.pointerId !== undefined) {
         try {
           btn.setPointerCapture(ev.pointerId);
@@ -895,30 +1006,26 @@ class DogCollarRemoteCard extends HTMLElement {
         }
       }
       ev.preventDefault();
-      // A number still being typed counts.
-      if (this._editing) this._editing.commit();
-      const cur = this._current(this._collars());
+      const cur = this._ready(mode);
       if (!cur) return;
-      btn.classList.add("pressed");
       const tx = this._currentTx(this._transmitters());
+      btn.classList.add("pressed");
       // Remember WHICH transmitter is repeating, so the release goes to it
       // even if the dropdown is changed while the button is held.
-      this._held = { deviceId: cur.device_id, txId: tx ? tx.device_id : null, mode };
-      // The level goes along, so what the dial shows is what is sent, even if
-      // it was changed a moment ago.
-      const data = { mode, hold: true };
-      if (cur.level_max && mode in cur.level_max) data.level = this._level(cur, mode);
-      this._call("press", data);
+      this._held = { deviceId: cur.device_id, txId: tx ? tx.device_id : null, mode, btn };
+      this._press(cur, mode, true);
     };
     const up = () => {
-      btn.classList.remove("pressed");
-      this._releaseHeld();
+      handled = Date.now();
+      if (this._held && this._held.btn === btn) this._releaseHeld();
     };
     btn.addEventListener("pointerdown", down);
     btn.addEventListener("pointerup", up);
     btn.addEventListener("pointercancel", up);
     btn.addEventListener("lostpointercapture", up);
-    btn.addEventListener("blur", () => this._held && this._held.mode === mode && up());
+    // The left button went up while another one is still down.
+    btn.addEventListener("pointermove", (e) => e.pointerType === "mouse" && !(e.buttons & 1) && up());
+    btn.addEventListener("blur", up);
     btn.addEventListener("contextmenu", (e) => e.preventDefault()); // no long-press menu
     btn.addEventListener("keydown", (e) => {
       if ((e.key === " " || e.key === "Enter") && !e.repeat) down(e);
@@ -926,6 +1033,40 @@ class DogCollarRemoteCard extends HTMLElement {
     btn.addEventListener("keyup", (e) => {
       if (e.key === " " || e.key === "Enter") up();
     });
+    // Only a "click", without touching or a key: a screen reader or voice
+    // control. Send once.
+    btn.addEventListener("click", () => {
+      if (this._held || Date.now() - handled < 1000) return;
+      const cur = this._ready(mode);
+      if (cur) this._press(cur, mode, false);
+    });
+  }
+
+  /** The collar, if a command may be sent now; else null (and it says why). */
+  _ready(mode) {
+    if (this.preview || Date.now() < this._deafUntil) return null;
+    if (this._hass.connected === false) {
+      // It would be sent after reconnecting, when nobody expects it any more.
+      this._showError({ message: "No connection to Home Assistant" });
+      return null;
+    }
+    // A number still being typed counts, if it is a valid one.
+    if (this._editing && !this._editing.commit()) return null;
+    const cur = this._current(this._collars());
+    if (!cur) return null;
+    if (this._selectedTx && !this._currentTx(this._transmitters())) {
+      this._showError({ message: "The selected transmitter isn't available" });
+      return null;
+    }
+    return cur;
+  }
+
+  _press(cur, mode, hold) {
+    // The level goes along, so what the dial shows is what is sent, even if it
+    // was changed a moment ago.
+    const data = { mode, hold };
+    if (cur.level_max && mode in cur.level_max) data.level = this._level(cur, mode);
+    this._call("press", data);
   }
 
   /** Stop repeating, if a button is being held: tell the transmitter that sends. */
@@ -933,6 +1074,7 @@ class DogCollarRemoteCard extends HTMLElement {
     if (!this._held) return;
     const held = this._held;
     this._held = null;
+    held.btn.classList.remove("pressed");
     const data = { collar: held.deviceId };
     if (held.txId) data.transmitter = held.txId;
     this._hass
@@ -953,10 +1095,11 @@ class DogCollarRemoteCard extends HTMLElement {
   }
 
   _showError(e) {
-    if (!this._err) return;
-    this._err.textContent = (e && e.message) || String(e);
+    this._errText = (e && e.message) || String(e);      // (kept if the card is redrawn)
+    if (this._err) this._err.textContent = this._errText;
     clearTimeout(this._errorTimer);
     this._errorTimer = setTimeout(() => {
+      this._errText = "";
       if (this._err) this._err.textContent = "";
     }, 6000);
   }
@@ -1045,7 +1188,7 @@ const STYLE = `
   .dial {
     position: relative; width: 104px; max-width: 100%; aspect-ratio: 1; border-radius: 50%;
     display: flex; align-items: center; justify-content: center;
-    background: #374151; cursor: grab; touch-action: none;
+    background: #374151; cursor: grab; touch-action: pan-y;
     user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
   }
   .dial:active { cursor: grabbing; }
@@ -1069,28 +1212,30 @@ const STYLE = `
   }
   /* The handle at the end of the ring; the whole box turns around the middle. */
   .knob { position: absolute; inset: 0; pointer-events: none; }
-  .knob::after {
-    content: ""; position: absolute; left: 50%; top: 6%; width: 18px; height: 18px;
+  .knob-dot {
+    position: absolute; left: 50%; top: 6%; width: 18px; height: 18px;
     transform: translate(-50%, -50%); border-radius: 50%; box-sizing: border-box;
     background: #F3F5F7; border: 3px solid var(--c); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    pointer-events: auto; touch-action: none;
   }
+  .knob-dot::after { content: ""; position: absolute; inset: -14px; border-radius: 50%; }  /* easier to grab */
   /* No level to set: the space stays (the buttons line up), the dial doesn't. */
   .no-level .dial, .no-level .steps { visibility: hidden; }
   .grid[data-n="4"] { gap: 6px; }
-  .grid[data-n="4"] .step { width: 34px; height: 44px; border-radius: 17px; }
+  .grid[data-n="4"] .step { max-width: 34px; border-radius: 17px; }
   .grid[data-n="4"] .steps { gap: 4px; }
   .grid[data-n="4"] .dial-num { font-size: 20px; }
   .grid[data-n="4"] .dial-input { font-size: 16px; }
-  .grid[data-n="4"] .knob::after { width: 15px; height: 15px; }
-  .grid[data-n="4"] .big { width: 72px; height: 72px; }
-  .steps { display: flex; gap: 8px; }
+  .grid[data-n="4"] .knob-dot { width: 15px; height: 15px; }
+  .grid[data-n="4"] .big { width: 72px; }
+  .steps { display: flex; gap: 8px; width: 100%; justify-content: center; }
   .step {
-    width: 44px; height: 44px; border-radius: 50%; border: 1px solid #4B5563;
+    flex: 1; min-width: 0; max-width: 44px; height: 44px; padding: 0; border-radius: 22px; border: 1px solid #4B5563;
     background: #2B3440; color: #F3F5F7; font-size: 20px; cursor: pointer;
   }
   .step:disabled { opacity: 0.35; cursor: default; }
   .big {
-    width: 88px; height: 88px; max-width: 100%; border-radius: 50%; border: none;
+    width: 88px; max-width: 100%; aspect-ratio: 1; padding: 0; border-radius: 50%; border: none;
     background: var(--c); color: var(--btn-ink); cursor: pointer;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
     touch-action: none; user-select: none; -webkit-user-select: none;

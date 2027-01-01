@@ -36,7 +36,8 @@ jobs:
       - uses: actions/setup-python@v6
         with:
           python-version: "3.14"
-      - run: pip install pytest-homeassistant-custom-component
+      # (habluetooth: newer ones don't fit the Home Assistant version the tests use)
+      - run: pip install pytest-homeassistant-custom-component "habluetooth==7.1.2"
       - run: pytest -q -p no:logging
       - run: python3 esphome/test/extract_and_test.py
 

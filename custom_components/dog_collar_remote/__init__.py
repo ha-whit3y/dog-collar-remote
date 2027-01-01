@@ -35,7 +35,7 @@ import voluptuous as vol
 from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import Platform
+from homeassistant.const import CONF_NAME, Platform
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
@@ -49,6 +49,7 @@ from .const import (
     ATTR_MODE,
     ATTR_TRANSMITTER,
     CONF_GROUP,
+    CONF_REMOTE,
     DOMAIN,
     GROUP_PHYSICAL,
     KIND_COLLARS,
@@ -61,7 +62,7 @@ from .const import (
     VERSION,
 )
 from .hub import Hub
-from .migrate import async_migrate, async_start_pending, async_take_over
+from .migrate import async_clear_subentries, async_migrate, async_start_pending, async_take_over
 from .store import remove_item
 
 _LOGGER = logging.getLogger(__name__)
@@ -208,6 +209,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: DogCollarRemoteConfigEnt
         await hass.config_entries.async_forward_entry_setups(entry, PHYSICAL_PLATFORMS)
         hub.async_start()
     else:
+        async_clear_subentries(hass, entry)
         hub.async_load_virtual(entry)
         _make_remote_devices(hass, entry, hub)
         await hass.config_entries.async_forward_entry_setups(entry, VIRTUAL_PLATFORMS)
@@ -299,7 +301,12 @@ async def async_remove_config_entry_device(
     hub: Hub = hass.data[DOMAIN]
     for item_id in [i[1] for i in device.identifiers if i[0] == DOMAIN]:
         if item_id in entry.data.get(KIND_REMOTES, {}):
-            if names := [c.name for c in hub.collars.values() if c.remote.item_id == item_id]:
+            # (From the stored setup: the group may not be loaded.)
+            if names := [
+                c[CONF_NAME]
+                for c in entry.data.get(KIND_COLLARS, {}).values()
+                if c[CONF_REMOTE] == item_id
+            ]:
                 raise HomeAssistantError(
                     f"This virtual transmitter still has collars ({', '.join(sorted(names))}). "
                     "Delete those first."

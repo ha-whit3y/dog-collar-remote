@@ -134,4 +134,4 @@ class MaxHoldNumber(CollarEntity, NumberEntity):
         return self.collar.max_hold
 
     async def async_set_native_value(self, value: float) -> None:
-        self.hub.async_set_max_hold(self.collar, float(value))
+        await self.hub.async_set_max_hold(self.collar, float(value))

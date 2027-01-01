@@ -17,6 +17,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import device_registry as dr
 
 from .const import (
     CONF_CHANNEL,
@@ -90,6 +91,16 @@ def remove_item(hass: HomeAssistant, kind: str, item_id: str) -> None:
     data = deepcopy(dict(entry.data))
     del data[kind][item_id]
     hass.config_entries.async_update_entry(entry, data=data)
+
+
+@callback
+def async_remove_item_device(hass: HomeAssistant, item_id: str) -> None:
+    """Remove the device that stands for a transmitter or remote."""
+    dev_reg = dr.async_get(hass)
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        for device in list(dr.async_entries_for_config_entry(dev_reg, entry.entry_id)):
+            if (DOMAIN, item_id) in device.identifiers:
+                dev_reg.async_remove_device(device.id)
 
 
 # ---- Look-ups ------------------------------------------------------------------

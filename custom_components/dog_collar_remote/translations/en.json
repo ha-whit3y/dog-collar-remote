@@ -106,6 +106,7 @@
     },
     "abort": {
       "added": "{name} was added.",
+      "group_disabled": "\"{group}\" is disabled. Enable it on the integration page first.",
       "already_configured": "That is already set up.",
       "already_learned": "Remote {remote_id} channel {channel} is already set up as {name}.",
       "cannot_hear": "None of your physical transmitters can listen. Add one first, or install the Dog Collar Remote firmware on it, then try again.",
