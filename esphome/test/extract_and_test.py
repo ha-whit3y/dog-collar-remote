@@ -15,7 +15,7 @@
 #     word the way the radio does, parses it back, flips every bit to make
 #     sure the CRC catches it, and checks the noise filter.
 #
-#  Also the caixianlin protocol: every command, channel and level is encoded,
+#  Also the caixianlin and smartpet protocols: every command, channel and level is encoded,
 #  turned into times the way the receiver sees them (uneven, off by up to
 #  45 us), and decoded again; bad packets must be refused.
 #
@@ -37,6 +37,8 @@ def block(name):
 src = (here / "test_main.cpp.in").read_text()
 src = src.replace("@@DECODE@@", block("DECODE"))
 src = src.replace("@@ENCODE@@", block("ENCODE"))
+src = src.replace("@@SP_ENCODE@@", block("SP ENCODE"))
+src = src.replace("@@SP_DECODE@@", block("SP DECODE"))
 src = src.replace("@@CX_ENCODE@@", block("CX ENCODE"))
 src = src.replace("@@CX_DECODE@@", block("CX DECODE"))
 src = src.replace("@@PARSE_ID@@", block("PARSE ID"))

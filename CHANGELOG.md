@@ -5,6 +5,8 @@
 - **SLOPEHILL 880** collars (also known as CaiXianlin): beep, vibrate, light
   and shock on 3 channels. Needs firmware 3.3.0 and, for now, a transmitter
   with an SX127x radio (e.g. Ra-02).
+- **BLACKDOG OT9** collars: beep, vibrate, light and shock on 2 channels. Same
+  requirements.
 - **Pair collar**: program a SLOPEHILL collar from Home Assistant. Leave the
   remote ID empty when adding a virtual transmitter to make a new one.
 - Pressing a remote now also tells which kind it is.

@@ -36,8 +36,11 @@ class RemoteModel:
     @property
     def name(self) -> str:
         """Default name of a virtual transmitter."""
-        # "880" alone says nothing, so a bare number gets its first brand.
-        return f"{self.brands[0]} {self.number}" if self.number.isdigit() else self.number
+        # Sold by one brand, or a bare number ("880") that says nothing by
+        # itself: with the brand. Else just the number, as with the DT-61.
+        if len(self.brands) == 1 or self.number.isdigit():
+            return f"{self.brands[0]} {self.number}"
+        return self.number
 
     @property
     def maker(self) -> str:
@@ -86,7 +89,18 @@ SLOPEHILL880 = RemoteModel(
     can_pair=True,
 )
 
-MODELS: dict[str, RemoteModel] = {m.key: m for m in (DT61, SLOPEHILL880)}
+# A BLACKDOG OT9 (FCC ID 2AYAF-OT9, made by Shenzhen Smartpet Technology).
+OT9 = RemoteModel(
+    key="smartpet_ot9",
+    number="OT9",
+    brands=("BLACKDOG",),
+    channels=2,
+    levels={MODE_BEEP: 8, MODE_VIBRATE: 16, MODE_LIGHT: 0, MODE_SHOCK: 99},
+    protocol="smartpet",
+    id_digits=10,
+)
+
+MODELS: dict[str, RemoteModel] = {m.key: m for m in (DT61, SLOPEHILL880, OT9)}
 
 
 def model_for_protocol(protocol: str) -> RemoteModel | None:

@@ -101,6 +101,42 @@ static int test_cx() {
   return failures;
 }
 
+// ---- The smartpet protocol (BLACKDOG OT9) --------------------------------------
+@@SP_ENCODE@@
+@@SP_DECODE@@
+
+static int test_sp() {
+  int failures = 0;
+  uint8_t b[12];
+  auto times = [](const std::vector<uint8_t> &runs, int jitter) {
+    std::vector<int> t;                                   // sent twice; high reads 20 us too long
+    for (int n = 0; n < 2; n++)
+      for (size_t i = 0; i < runs.size(); i++)
+        t.push_back(runs[i] * 26 + (i % 2 ? -20 : 20) + (jitter ? rand() % (2 * jitter) - jitter : 0));
+    return t;
+  };
+  // A known packet (made-up ID): channel 2, shock 99, counter 7.
+  const uint8_t id5[5] = {0x1A, 0x2B, 0x3C, 0x4D, 0x5E};
+  const uint8_t want[12] = {0x55, 0x55, 0x1A, 0x2B, 0x07, 0x23, 0x3C, 0x4D, 0x5E, 0x63, 0xB9, 0x00};
+  if (!sp_decode(times(sp_build(id5, 7, 2, 3, 99), 0), b) || memcmp(b, want, 12)) { printf("FAIL sp known packet\n"); failures++; }
+  // The times measured from the real remote.
+  std::vector<int> t = {1298, 136};
+  for (int i = 0; i < 96; i++) { t.push_back(280); t.push_back((want[i / 8] >> (7 - i % 8)) & 1 ? 312 : 133); }
+  if (!sp_decode(t, b) || memcmp(b, want, 12)) { printf("FAIL sp real times\n"); failures++; }
+  for (int i = 16; i < 88; i++) { auto u = t; u[3 + 2 * i] = u[3 + 2 * i] > 222 ? 133 : 312; if (sp_decode(u, b)) { printf("FAIL sp wrong bit %d\n", i); failures++; } }
+  const int cmds[4] = {1, 3, 4, 5};
+  for (int ch = 1; ch <= 2; ch++) for (int cmd : cmds) for (int level = 1; level <= 99; level++) {
+    uint8_t r5[5]; for (auto &x : r5) x = rand();
+    uint8_t cnt = rand();
+    if (!sp_decode(times(sp_build(r5, cnt, ch, cmd, level), 45), b) || b[4] != cnt || b[5] != ((ch << 4) | cmd) || b[9] != level ||
+        b[2] != r5[0] || b[3] != r5[1] || memcmp(b + 6, r5 + 2, 3)) { printf("FAIL sp %d %d %d\n", ch, cmd, level); failures++; }
+    if (cx_decode(times(sp_build(r5, cnt, ch, cmd, level), 45), b)) { printf("FAIL sp taken for cx\n"); failures++; }
+  }
+  for (int n = 0; n < 1000; n++) if (sp_decode(cx_times(cx_build(rand(), 1 + n % 3, 1 + n % 4, n % 100), 45), b)) { printf("FAIL cx taken for sp\n"); failures++; }
+  printf("smartpet: 792 packets, %d failures\n", failures);
+  return failures;
+}
+
 int main(int argc, char **argv) {
   std::ifstream in(argv[1]);
   std::string line;
@@ -188,6 +224,7 @@ int main(int argc, char **argv) {
   if (!ok) { printf("FAIL parse_id\n"); failed++; }
 
   failed += test_cx();
+  failed += test_sp();
   printf("%d captured packets x 2 radio framings, %d failures\n", total, failed);
   return failed ? 1 : 0;
 }

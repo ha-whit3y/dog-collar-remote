@@ -400,6 +400,27 @@ async def test_slopehill_commands(hass: HomeAssistant, esphome_entry, fw_calls) 
     assert not [c for c in fw_calls if c[0] in ("send", "stop")]
 
 
+async def test_blackdog(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
+    """Heard, added, and sent to in its own protocol; beep has levels, light doesn't."""
+    await _setup_transmitter(hass, esphome_entry, {})
+    hass.states.async_set("sensor.collar_transmitter_heard_packet", "1A2B3C4D5E|2|shock|7|1|smartpet")
+    await hass.async_block_till_done()
+    (flow,) = hass.config_entries.flow.async_progress_by_handler(DOMAIN)
+    assert flow["context"]["title_placeholders"]["name"] == "BLACKDOG OT9 · channel 2"
+    await hass.config_entries.flow.async_configure(
+        flow["flow_id"], {"name": "Rex", "shock_enabled": True, "max_shock": 20, "max_hold": 5}
+    )
+    await hass.async_block_till_done()
+    attrs = hass.states.get("sensor.rex_last_command").attributes
+    assert attrs["modes"] == ["beep", "vibrate", "light", "shock"]
+    assert attrs["level_max"] == {"beep": 8, "vibrate": 16, "shock": 20}
+    assert hass.states.get("button.rex_pair_collar") is None
+    rex = _collar_device(hass, "Rex")
+    await hass.services.async_call(DOMAIN, "press", {"collar": rex.id, "mode": "shock", "level": 99}, blocking=True)
+    assert fw_calls[-1] == ("transmit", {"protocol": "smartpet", "remote_id": "1A2B3C4D5E", "channel": 2,
+                                         "mode": "shock", "level": 20, "hold_seconds": 0.0})
+
+
 async def test_pair_button(hass: HomeAssistant, esphome_entry, fw_calls) -> None:
     """Pairing only ever beeps, whatever the dials say."""
     await _setup_slopehill(hass, esphome_entry)

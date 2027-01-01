@@ -80,7 +80,7 @@
           },
           "data_description": {
             "model": "What the remote is sold as. The same remote is sold under several brands.",
-            "remote_id": "DT-61: 8 hex digits, e.g. 1A2B3C4D. SLOPEHILL 880: 4, e.g. 1A2B. Shown as \"Last heard remote ID\" on the physical transmitter.",
+            "remote_id": "DT-61: 8 hex digits, e.g. 1A2B3C4D. SLOPEHILL 880: 4, e.g. 1A2B. BLACKDOG OT9: 10. Shown as \"Last heard remote ID\" on the physical transmitter.",
             "name": "Empty = the model's name."
           }
         },
@@ -94,13 +94,13 @@
           },
           "data_description": {
             "model": "What the remote is sold as. The same remote is sold under several brands.",
-            "remote_id": "DT-61: 8 hex digits, e.g. 1A2B3C4D. SLOPEHILL 880: 4, e.g. 1A2B. Shown as \"Last heard remote ID\" on the physical transmitter.",
+            "remote_id": "DT-61: 8 hex digits, e.g. 1A2B3C4D. SLOPEHILL 880: 4, e.g. 1A2B. BLACKDOG OT9: 10. Shown as \"Last heard remote ID\" on the physical transmitter.",
             "name": "Empty = the model's name."
           }
         }
       },
       "error": {
-        "invalid_remote_id": "This model's remote ID has a different length, or contains something other than 0-9 and A-F. (DT-61: 8 digits. SLOPEHILL 880: 4 digits, or empty for a new one.)",
+        "invalid_remote_id": "This model's remote ID has a different length, or contains something other than 0-9 and A-F. (DT-61: 8 digits. SLOPEHILL 880: 4 digits, or empty for a new one. BLACKDOG OT9: 10 digits.)",
         "remote_in_use": "There is already a virtual transmitter with this model and remote ID."
       },
       "abort": {
