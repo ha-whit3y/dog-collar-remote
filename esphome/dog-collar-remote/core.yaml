@@ -106,7 +106,7 @@ esphome:
   friendly_name: ${friendly_name}
   project:
     name: "ha-whit3y.dog-collar-remote"
-    version: "3.3.0"
+    version: "3.3.1"
   on_boot:
     # ---- Radio boot check ---------------------------------------------------
     # Runs BEFORE the SPI bus and the radio component start (they are at
