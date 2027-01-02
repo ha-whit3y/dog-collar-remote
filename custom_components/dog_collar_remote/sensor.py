@@ -75,6 +75,9 @@ class CollarSensor(CollarEntity, SensorEntity):
             "brands": list(c.remote.model.brands),
             "remote_id": c.remote_id,
             "channel": c.channel,
+            # For the card's pairing screen.
+            "pair_steps": list(c.remote.model.pair_steps),
+            "pair_tip": c.remote.model.pair_tip,
             # Device ID: what dog_collar_remote.press / release / stop take as `collar`.
             "device_id": c.device_id,
             # Its virtual transmitter's device (for the card's settings panel).
